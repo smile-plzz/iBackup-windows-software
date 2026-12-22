@@ -22,4 +22,10 @@ public interface IMediaScanner
     /// <param name="ct">A cancellation token to observe.</param>
     /// <returns>The total number of media files found.</returns>
     Task<int> GetMediaCountAsync(DeviceInfo device, CancellationToken ct = default);
+
+    /// <summary>
+    /// Checks whether the photo library can be opened right now. A locked iPhone returns false.
+    /// </summary>
+    /// <param name="device">The connected device.</param>
+    Task<bool> IsAccessibleAsync(DeviceInfo device);
 }

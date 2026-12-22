@@ -1,0 +1,14 @@
+<ContentDialog
+    x:Class="iBackup.App.Views.VerifyDialog"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Title="Verify backup"
+    CloseButtonText="Stop"
+    DefaultButton="Close">
+    <StackPanel Spacing="12" MinWidth="340">
+        <TextBlock x:Name="StatusText" Text="Reading the list of files" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+        <ProgressBar x:Name="Progress" IsIndeterminate="True" AutomationProperties.Name="Verification progress" />
+        <TextBlock x:Name="DetailText" TextWrapping="Wrap" Visibility="Collapsed" />
+        <ListView x:Name="ProblemList" MaxHeight="220" SelectionMode="None" Visibility="Collapsed" AutomationProperties.Name="Files with problems" />
+    </StackPanel>
+</ContentDialog>

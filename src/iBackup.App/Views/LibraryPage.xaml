@@ -1,0 +1,99 @@
+<Page
+    x:Class="iBackup.App.Views.LibraryPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:h="using:iBackup.App.Helpers"
+    xmlns:core="using:iBackup.Core.Models"
+    xmlns:vm="using:iBackup.App.ViewModels">
+
+    <Grid Margin="{StaticResource PageMargin}" RowSpacing="12">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <Grid ColumnSpacing="12">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+            <StackPanel>
+                <TextBlock Text="Library" Style="{StaticResource PageTitleStyle}" />
+                <TextBlock Text="{x:Bind ViewModel.Summary, Mode=OneWay}" Style="{StaticResource SupportingTextStyle}" AutomationProperties.LiveSetting="Polite" />
+            </StackPanel>
+            <Button Grid.Column="1" Content="Verify backup" Click="Verify_Click" VerticalAlignment="Top"
+                    ToolTipService.ToolTip="Check that saved files are still there and unchanged" />
+        </Grid>
+
+        <ScrollViewer Grid.Row="1" HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
+            <StackPanel Orientation="Horizontal" Spacing="8" Padding="0,0,0,12">
+                <TextBox x:Name="SearchBox" PlaceholderText="Search file names" Width="200" AutomationProperties.Name="Search file names"
+                         Text="{x:Bind ViewModel.Search, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                <ComboBox ItemsSource="{x:Bind ViewModel.Devices}" SelectedIndex="{x:Bind ViewModel.DeviceIndex, Mode=TwoWay}" AutomationProperties.Name="Device">
+                    <ComboBox.ItemTemplate>
+                        <DataTemplate x:DataType="core:KnownDevice">
+                            <TextBlock Text="{x:Bind Name}" />
+                        </DataTemplate>
+                    </ComboBox.ItemTemplate>
+                </ComboBox>
+                <ComboBox SelectedIndex="{x:Bind ViewModel.TypeIndex, Mode=TwoWay}" AutomationProperties.Name="Type">
+                    <x:String>All types</x:String>
+                    <x:String>Photos</x:String>
+                    <x:String>Live Photos</x:String>
+                    <x:String>Videos</x:String>
+                    <x:String>RAW</x:String>
+                    <x:String>Screenshots and PNG</x:String>
+                </ComboBox>
+                <ComboBox SelectedIndex="{x:Bind ViewModel.PeriodIndex, Mode=TwoWay}" AutomationProperties.Name="Date taken">
+                    <x:String>Any date</x:String>
+                    <x:String>Last 30 days</x:String>
+                    <x:String>This year</x:String>
+                    <x:String>Last year</x:String>
+                    <x:String>Older</x:String>
+                </ComboBox>
+                <ComboBox SelectedIndex="{x:Bind ViewModel.OrderIndex, Mode=TwoWay}" AutomationProperties.Name="Order">
+                    <x:String>Newest first</x:String>
+                    <x:String>Oldest first</x:String>
+                </ComboBox>
+            </StackPanel>
+        </ScrollViewer>
+
+        <TextBlock Grid.Row="2" Text="{x:Bind ViewModel.EmptyText, Mode=OneWay}" Style="{StaticResource SupportingTextStyle}"
+                   Visibility="{x:Bind h:Show.If(ViewModel.IsEmpty), Mode=OneWay}" />
+
+        <GridView Grid.Row="2" ItemsSource="{x:Bind ViewModel.Items, Mode=OneWay}" SelectionMode="None" IsItemClickEnabled="True" ItemClick="Item_Click"
+                  ContainerContentChanging="Grid_ContainerContentChanging" AutomationProperties.Name="Backed up files">
+            <GridView.ItemTemplate>
+                <DataTemplate x:DataType="vm:LibraryItem">
+                    <Grid Width="156" Height="188" Padding="4" ToolTipService.ToolTip="{x:Bind Details}" AutomationProperties.Name="{x:Bind Details}">
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="148" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+                        <Grid.ContextFlyout>
+                            <MenuFlyout>
+                                <MenuFlyoutItem Text="Open" Click="Open_Click" Tag="{x:Bind}" />
+                                <MenuFlyoutItem Text="Show in folder" Click="ShowInFolder_Click" Tag="{x:Bind}" />
+                            </MenuFlyout>
+                        </Grid.ContextFlyout>
+                        <Border CornerRadius="8" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                            <Grid>
+                                <FontIcon Glyph="&#xEB9F;" FontSize="28" Foreground="{ThemeResource TextFillColorTertiaryBrush}" />
+                                <Image Source="{x:Bind Thumbnail, Mode=OneWay}" Stretch="UniformToFill" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                                <Border Visibility="{x:Bind h:Show.If(IsVideo)}" Background="#B3000000" CornerRadius="4" Padding="6,3" Margin="6"
+                                        HorizontalAlignment="Right" VerticalAlignment="Bottom">
+                                    <FontIcon Glyph="&#xE714;" FontSize="12" Foreground="White" />
+                                </Border>
+                                <Border Visibility="{x:Bind h:Show.If(IsMissing), Mode=OneWay}" Background="{ThemeResource SystemFillColorCautionBackgroundBrush}"
+                                        VerticalAlignment="Bottom" Padding="8,4">
+                                    <TextBlock Text="File not found" Style="{StaticResource CaptionTextBlockStyle}" />
+                                </Border>
+                            </Grid>
+                        </Border>
+                        <TextBlock Grid.Row="1" Text="{x:Bind Record.FileName}" Style="{StaticResource CaptionTextBlockStyle}" TextTrimming="CharacterEllipsis" Margin="2,6,0,0" />
+                    </Grid>
+                </DataTemplate>
+            </GridView.ItemTemplate>
+        </GridView>
+    </Grid>
+</Page>

@@ -1,627 +1,639 @@
 namespace iBackup.Core.Services;
 
-using System;
-using System.IO;
+using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net;
-using System.Net.NetworkInformation;
-using System.Net.Sockets;
-using System.Text;
-using System.Threading;
-using System.Threading.Tasks;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
+using iBackup.Core.Exceptions;
 using iBackup.Core.Interfaces;
 using iBackup.Core.Models;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
+using QRCoder;
 
 /// <summary>
-/// Implements <see cref="ILocalWirelessServer"/> as an embedded HTTP companion server
-/// for receiving photos and videos over the local Wi-Fi network without third-party cloud.
+/// Wi-Fi backup page, hosted with Kestrel so it works without admin rights.
 /// </summary>
-public sealed class LocalWirelessServer : ILocalWirelessServer
+public sealed partial class LocalWirelessServer : ILocalWirelessServer
 {
-    private readonly IManifestRepository _manifestRepository;
+    private const string KeyHeader = "X-iBackup-Key";
+    private const int SignatureBlock = 64 * 1024;
+    private const long ReservedBytes = 200L * 1024 * 1024;
+    private static readonly TimeSpan IdleLimit = TimeSpan.FromSeconds(60);
+    private static readonly Lazy<string> Page = new(ReadPage);
+
+    private readonly IManifestRepository _repository;
     private readonly ILogger<LocalWirelessServer> _logger;
-    private readonly object _lock = new();
+    private readonly SemaphoreSlim _stateGate = new(1, 1);
+    private readonly SemaphoreSlim _transferGate = new(1, 1);
+    private readonly ConcurrentDictionary<string, Transfer> _transfers = new();
 
-    private HttpListener? _listener;
-    private CancellationTokenSource? _serverCts;
-    private Task? _listenerTask;
-    private string _destinationRoot = string.Empty;
-    private bool _disposed;
-
-    /// <inheritdoc/>
-    public event EventHandler<string>? ClientConnected;
-
-    /// <inheritdoc/>
-    public event EventHandler<(string FileName, long BytesReceived, long TotalBytes)>? UploadProgress;
-
-    /// <inheritdoc/>
-    public event EventHandler<string>? FileReceived;
-
-    /// <inheritdoc/>
-    public bool IsRunning
-    {
-        get
-        {
-            lock (_lock)
-            {
-                return _listener != null && _listener.IsListening;
-            }
-        }
-    }
-
-    /// <inheritdoc/>
-    public int Port { get; private set; } = 52424;
-
-    /// <inheritdoc/>
-    public string LocalIpAddress { get; private set; } = "127.0.0.1";
-
-    /// <inheritdoc/>
-    public string PairingPin { get; private set; } = "1234";
-
-    /// <inheritdoc/>
-    public string ServerUrl => $"http://{LocalIpAddress}:{Port}/?pin={PairingPin}";
+    private volatile Running? _running;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="LocalWirelessServer"/> class.
     /// </summary>
-    public LocalWirelessServer(
-        IManifestRepository manifestRepository,
-        ILogger<LocalWirelessServer> logger)
+    public LocalWirelessServer(IManifestRepository repository, ILogger<LocalWirelessServer> logger)
     {
-        _manifestRepository = manifestRepository ?? throw new ArgumentNullException(nameof(manifestRepository));
+        _repository = repository ?? throw new ArgumentNullException(nameof(repository));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
-
-        LocalIpAddress = ResolveLocalIpAddress();
-        PairingPin = Random.Shared.Next(1000, 9999).ToString("D4");
     }
 
     /// <inheritdoc/>
-    public Task StartAsync(string destinationRootPath, int port = 52424, CancellationToken ct = default)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(destinationRootPath);
+    public event EventHandler? StateChanged;
 
-        lock (_lock)
+    /// <inheritdoc/>
+    public event EventHandler<string>? DevicePaired;
+
+    /// <inheritdoc/>
+    public event EventHandler<WirelessProgress>? UploadProgress;
+
+    /// <inheritdoc/>
+    public event EventHandler<WirelessResult>? FileProcessed;
+
+    /// <inheritdoc/>
+    public event EventHandler<BackupSession>? TransferCompleted;
+
+    /// <inheritdoc/>
+    public bool IsRunning => _running != null;
+
+    /// <inheritdoc/>
+    public string Pin => _running?.Pin ?? string.Empty;
+
+    /// <inheritdoc/>
+    public string Url => _running?.Url ?? string.Empty;
+
+    /// <inheritdoc/>
+    public string PairingUrl => _running is { } running ? $"{running.Url}/?k={running.Key}" : string.Empty;
+
+    /// <inheritdoc/>
+    public async Task StartAsync(WirelessOptions options, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        ArgumentException.ThrowIfNullOrWhiteSpace(options.DestinationPath);
+
+        await _stateGate.WaitAsync(ct);
+        try
         {
-            if (IsRunning)
+            if (_running != null)
             {
-                return Task.CompletedTask;
+                return;
             }
 
-            _destinationRoot = destinationRootPath;
-            Port = port;
-            LocalIpAddress = ResolveLocalIpAddress();
+            string host = "127.0.0.1";
+            if (!options.LoopbackOnly)
+            {
+                host = LocalNetwork.FindAddress()
+                    ?? throw new IOException("This PC is not connected to a network. Connect it to the same Wi-Fi as your iPhone.");
+            }
 
-            _listener = new HttpListener();
+            BackupFolder.Prepare(options.DestinationPath);
+            string key = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
+            string pin = options.Pin ?? PairingGuard.CreatePin();
+            var app = Build(options, key, new PairingGuard(pin));
 
             try
             {
-                // Register localhost and local IP endpoints
-                _listener.Prefixes.Add($"http://localhost:{Port}/");
-                _listener.Prefixes.Add($"http://127.0.0.1:{Port}/");
-                if (LocalIpAddress != "127.0.0.1")
-                {
-                    _listener.Prefixes.Add($"http://{LocalIpAddress}:{Port}/");
-                }
-
-                _listener.Start();
+                await app.StartAsync(ct);
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Could not bind to specific IP prefix, falling back to localhost only.");
-                _listener.Close();
-                _listener = new HttpListener();
-                _listener.Prefixes.Add($"http://localhost:{Port}/");
-                _listener.Start();
+                await app.DisposeAsync();
+                _logger.LogError(ex, "Wi-Fi backup could not start on port {Port}.", options.Port);
+                throw new IOException($"Port {options.Port} is not available. Choose another port in Settings, under Wi-Fi backup.", ex);
             }
 
-            _serverCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            var token = _serverCts.Token;
-            _listenerTask = Task.Run(() => HandleRequestsAsync(token), CancellationToken.None);
-
-            _logger.LogInformation("Local wireless backup server active on {Url}", ServerUrl);
+            int port = new Uri(app.Urls.First().Replace("[::]", "localhost", StringComparison.Ordinal)).Port;
+            var stopping = new CancellationTokenSource();
+            _running = new Running(app, $"http://{host}:{port}", key, pin, stopping);
+            _ = CloseIdleTransfersAsync(stopping.Token);
+            _logger.LogInformation("Wi-Fi backup is available on port {Port}.", port);
+        }
+        finally
+        {
+            _stateGate.Release();
         }
 
-        return Task.CompletedTask;
+        StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
     /// <inheritdoc/>
-    public Task StopAsync()
+    public async Task StopAsync()
     {
-        lock (_lock)
+        await _stateGate.WaitAsync();
+        try
         {
-            if (_serverCts != null)
+            if (_running is not { } running)
             {
-                _serverCts.Cancel();
-                _serverCts.Dispose();
-                _serverCts = null;
+                return;
             }
 
-            if (_listener != null)
+            _running = null;
+            await running.Stopping.CancelAsync();
+            using (var limit = new CancellationTokenSource(TimeSpan.FromSeconds(3)))
             {
-                try
-                {
-                    _listener.Stop();
-                    _listener.Close();
-                }
-                catch
-                {
-                    // Ignore on shutdown
-                }
-                _listener = null;
+                await running.App.StopAsync(limit.Token);
             }
 
-            _listenerTask = null;
-            _logger.LogInformation("Local wireless backup server stopped.");
+            await running.App.DisposeAsync();
+            running.Stopping.Dispose();
+            foreach (string client in _transfers.Keys)
+            {
+                await FinishTransferAsync(client);
+            }
+
+            _logger.LogInformation("Wi-Fi backup stopped.");
+        }
+        finally
+        {
+            _stateGate.Release();
         }
 
-        return Task.CompletedTask;
+        StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    private async Task HandleRequestsAsync(CancellationToken ct)
+    /// <inheritdoc/>
+    public byte[] CreateQrCode()
     {
-        while (!ct.IsCancellationRequested && _listener != null && _listener.IsListening)
+        if (!IsRunning)
         {
+            return [];
+        }
+
+        using var data = QRCodeGenerator.GenerateQrCode(PairingUrl, QRCodeGenerator.ECCLevel.M);
+        using var code = new PngByteQRCode(data);
+        return code.GetGraphic(12);
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask DisposeAsync() => await StopAsync();
+
+    /// <summary>
+    /// Fingerprints the start and end of a file. The phone computes the same value to spot files it already sent.
+    /// </summary>
+    internal static async Task<string> ComputeSignatureAsync(string path)
+    {
+        await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+        uint hash = 2166136261;
+        byte[] buffer = new byte[SignatureBlock];
+
+        async Task AddAsync(long offset)
+        {
+            stream.Position = offset;
+            int read = await stream.ReadAtLeastAsync(buffer, buffer.Length, throwOnEndOfStream: false);
+            for (int i = 0; i < read; i++)
+            {
+                hash = unchecked((hash ^ buffer[i]) * 16777619);
+            }
+        }
+
+        await AddAsync(0);
+        await AddAsync(Math.Max(0, stream.Length - SignatureBlock));
+        return hash.ToString("x8", CultureInfo.InvariantCulture);
+    }
+
+    private WebApplication Build(WirelessOptions options, string key, PairingGuard guard)
+    {
+        var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [], ContentRootPath = AppContext.BaseDirectory });
+        builder.Logging.ClearProviders();
+        builder.WebHost.ConfigureKestrel(kestrel =>
+        {
+            kestrel.AddServerHeader = false;
+            kestrel.Limits.MaxRequestBodySize = null;
+            if (options.LoopbackOnly)
+            {
+                kestrel.Listen(IPAddress.Loopback, options.Port);
+            }
+            else
+            {
+                kestrel.ListenAnyIP(options.Port);
+            }
+        });
+
+        var app = builder.Build();
+        app.Use(async (context, next) =>
+        {
+            context.Response.Headers.CacheControl = "no-store";
+            context.Response.Headers["Referrer-Policy"] = "no-referrer";
+            context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+            context.Response.Headers["X-Frame-Options"] = "DENY";
+
+            string path = context.Request.Path;
+            bool isOpen = path is "/" or "/api/pair";
+            if (!isOpen && !PairingGuard.Matches(context.Request.Headers[KeyHeader], key))
+            {
+                await FailAsync(context, StatusCodes.Status401Unauthorized, "Pair this device again.");
+                return;
+            }
+
             try
             {
-                var context = await _listener.GetContextAsync();
-                _ = Task.Run(() => ProcessContextAsync(context), ct);
+                await next(context);
             }
-            catch (HttpListenerException)
+            catch (Exception ex) when (!context.Response.HasStarted && !context.RequestAborted.IsCancellationRequested)
             {
-                break; // Listener stopped
+                _logger.LogError(ex, "A Wi-Fi backup request failed.");
+                await FailAsync(context, StatusCodes.Status500InternalServerError, "The PC could not handle this request.");
             }
-            catch (ObjectDisposedException)
+        });
+
+        app.MapGet("/", (HttpContext context) =>
+        {
+            context.Response.ContentType = "text/html; charset=utf-8";
+            return context.Response.WriteAsync(Page.Value);
+        });
+        app.MapPost("/api/pair", (HttpContext context) => PairAsync(context, guard, key));
+        app.MapGet("/api/status", (HttpContext context) =>
+        {
+            DevicePaired?.Invoke(this, DescribeDevice(context));
+            return context.Response.WriteAsJsonAsync(new { ready = true });
+        });
+        app.MapGet("/api/check", CheckAsync);
+        app.MapPost("/api/upload", (HttpContext context) => UploadAsync(context, options));
+        app.MapPost("/api/finish", async (HttpContext context) =>
+        {
+            if (ReadClient(context) is { } client)
             {
+                await FinishTransferAsync(client);
+            }
+
+            await context.Response.WriteAsJsonAsync(new { done = true });
+        });
+        return app;
+    }
+
+    private static async Task PairAsync(HttpContext context, PairingGuard guard, string key)
+    {
+        var body = await context.Request.ReadFromJsonAsync<PairRequest>(context.RequestAborted);
+        switch (guard.Try(context.Connection.RemoteIpAddress?.ToString() ?? "unknown", body?.Pin))
+        {
+            case PairingGuard.Result.Accepted:
+                await context.Response.WriteAsJsonAsync(new { key });
                 break;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "Exception while awaiting HTTP client context.");
-            }
+            case PairingGuard.Result.Locked:
+                await FailAsync(context, StatusCodes.Status429TooManyRequests, "Too many wrong PINs. Wait five minutes, or scan the QR code.");
+                break;
+            default:
+                await FailAsync(context, StatusCodes.Status403Forbidden, "That PIN is not right.");
+                break;
         }
     }
 
-    private async Task ProcessContextAsync(HttpListenerContext context)
+    private async Task CheckAsync(HttpContext context)
     {
-        var request = context.Request;
-        var response = context.Response;
+        string name = CleanFileName(context.Request.Query["name"]);
+        string signature = context.Request.Query["sig"].ToString();
+        bool exists = false;
+        if (long.TryParse(context.Request.Query["size"], CultureInfo.InvariantCulture, out long size) && size > 0)
+        {
+            foreach (var match in await _repository.FindByNameAndSizeAsync(name, size))
+            {
+                if (File.Exists(match.DestPath)
+                    && new FileInfo(match.DestPath).Length == size
+                    && await ComputeSignatureAsync(match.DestPath) == signature)
+                {
+                    exists = true;
+                    break;
+                }
+            }
+        }
+
+        if (exists && ReadClient(context) is { } client)
+        {
+            var transfer = await GetTransferAsync(client, context);
+            transfer.Count(session => session.SkippedFiles++);
+            FileProcessed?.Invoke(this, new WirelessResult(name, WirelessOutcome.Duplicate));
+        }
+
+        await context.Response.WriteAsJsonAsync(new { exists });
+    }
+
+    private async Task UploadAsync(HttpContext context, WirelessOptions options)
+    {
+        string name = CleanFileName(context.Request.Query["name"]);
+        if (ReadClient(context) is not { } client
+            || !long.TryParse(context.Request.Query["size"], CultureInfo.InvariantCulture, out long size)
+            || size <= 0)
+        {
+            await FailAsync(context, StatusCodes.Status400BadRequest, "The request is incomplete.");
+            return;
+        }
+
+        if (!MediaTypeHelper.IsMediaFile(name))
+        {
+            await FailAsync(context, StatusCodes.Status415UnsupportedMediaType, "Only photos and videos can be backed up.");
+            return;
+        }
+
+        var transfer = await GetTransferAsync(client, context);
+        transfer.Begin();
+        WirelessResult result;
+        try
+        {
+            result = await ReceiveAsync(context, options, transfer, client, name, size);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or OperationCanceledException or BadHttpRequestException)
+        {
+            bool dropped = context.RequestAborted.IsCancellationRequested || ex is BadHttpRequestException;
+            string message = dropped ? "The connection was lost before the file arrived." : ex.Message;
+            _logger.LogWarning(ex, "Wi-Fi upload of {File} failed.", name);
+            transfer.Count(session => session.FailedFiles++);
+            result = new WirelessResult(name, WirelessOutcome.Failed, Error: message);
+            FileProcessed?.Invoke(this, result);
+            if (!context.RequestAborted.IsCancellationRequested)
+            {
+                int status = ex is InsufficientSpaceException ? StatusCodes.Status507InsufficientStorage : StatusCodes.Status500InternalServerError;
+                await FailAsync(context, status, message);
+            }
+
+            return;
+        }
+        finally
+        {
+            transfer.End();
+        }
+
+        FileProcessed?.Invoke(this, result);
+        await context.Response.WriteAsJsonAsync(new { saved = result.Outcome == WirelessOutcome.Saved });
+    }
+
+    private async Task<WirelessResult> ReceiveAsync(HttpContext context, WirelessOptions options, Transfer transfer, string client, string name, long size)
+    {
+        if (BackupEngine.GetFreeSpace(options.DestinationPath) is { } free && free - ReservedBytes < size)
+        {
+            throw new InsufficientSpaceException("The backup drive is full.");
+        }
+
+        DateTime captured = ReadDate(context.Request.Query["modified"]);
+        var file = new ScannedFile($"wifi://{Guid.NewGuid():N}/{name}", name, size, captured, null, MediaTypeHelper.DetermineMediaType(name));
+        string destination = PathPattern.Build(
+            options.DestinationPath, options.Rules.EffectiveFolderPattern, options.Rules.FileNamePattern, transfer.Session.DeviceName, file);
+        Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+        string partial = $"{destination}.{Guid.NewGuid():N}.partial";
 
         try
         {
-            // Add CORS headers for mobile clients
-            response.Headers.Add("Access-Control-Allow-Origin", "*");
-            response.Headers.Add("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
-            response.Headers.Add("Access-Control-Allow-Headers", "Content-Type, X-File-Name, X-Pairing-Pin");
-
-            if (request.HttpMethod.Equals("OPTIONS", StringComparison.OrdinalIgnoreCase))
+            string hash = await SaveBodyAsync(context, partial, name, size);
+            if (await _repository.FindByHashAsync(hash) is { } existing)
             {
-                response.StatusCode = 200;
-                response.Close();
-                return;
+                transfer.Count(session => session.SkippedFiles++);
+                return new WirelessResult(name, WirelessOutcome.Duplicate, existing.DestPath);
             }
 
-            string rawUrl = request.RawUrl ?? "/";
-            string path = request.Url?.AbsolutePath ?? "/";
-
-            // Verify PIN
-            string providedPin = request.QueryString["pin"] ?? request.Headers["X-Pairing-Pin"] ?? string.Empty;
-            bool isAuthorized = string.Equals(providedPin, PairingPin, StringComparison.Ordinal);
-
-            if (path == "/" && request.HttpMethod.Equals("GET", StringComparison.OrdinalIgnoreCase))
+            if (options.Rules.KeepOriginalDates)
             {
-                ClientConnected?.Invoke(this, request.RemoteEndPoint?.ToString() ?? "iOS Device");
-                await ServeHtmlAsync(response, isAuthorized);
-                return;
+                File.SetLastWriteTime(partial, captured);
             }
 
-            if (path == "/upload" && request.HttpMethod.Equals("POST", StringComparison.OrdinalIgnoreCase))
-            {
-                if (!isAuthorized)
-                {
-                    response.StatusCode = 401;
-                    byte[] err = Encoding.UTF8.GetBytes("{\"error\":\"Invalid or missing pairing PIN.\"}");
-                    await response.OutputStream.WriteAsync(err);
-                    response.Close();
-                    return;
-                }
-
-                await HandleFileUploadAsync(request, response);
-                return;
-            }
-
-            response.StatusCode = 404;
-            response.Close();
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "Error processing wireless client request.");
+            destination = MoveToFreeName(partial, destination);
             try
             {
-                response.StatusCode = 500;
-                response.Close();
+                await _repository.RecordBackupAsync(new BackupFileRecord
+                {
+                    DeviceUdid = transfer.Session.DeviceUdid,
+                    SourcePath = file.SourcePath,
+                    DestPath = destination,
+                    FileName = name,
+                    FileSize = size,
+                    SourceSize = size,
+                    CreationDate = captured,
+                    Sha256Hash = hash,
+                    MediaType = file.MediaType,
+                    BackupDate = DateTime.UtcNow,
+                    SessionId = transfer.Session.Id
+                });
             }
             catch
             {
-                // Ignored
+                // The phone is told that this file failed, so do not leave an untracked copy behind.
+                File.Delete(destination);
+                throw;
+            }
+
+            transfer.Count(session =>
+            {
+                session.NewFiles++;
+                session.TotalBytes += size;
+            });
+            return new WirelessResult(name, WirelessOutcome.Saved, destination);
+        }
+        finally
+        {
+            File.Delete(partial);
+        }
+    }
+
+    private async Task<string> SaveBodyAsync(HttpContext context, string path, string name, long size)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 128 * 1024, useAsync: true);
+        byte[] buffer = new byte[128 * 1024];
+        long received = 0;
+        long lastReport = 0;
+        int read;
+        while ((read = await context.Request.Body.ReadAsync(buffer, context.RequestAborted)) > 0)
+        {
+            received += read;
+            if (received > size)
+            {
+                throw new IOException("The phone sent more data than expected.");
+            }
+
+            hash.AppendData(buffer, 0, read);
+            await output.WriteAsync(buffer.AsMemory(0, read), context.RequestAborted);
+            if (Environment.TickCount64 - lastReport > 150)
+            {
+                lastReport = Environment.TickCount64;
+                UploadProgress?.Invoke(this, new WirelessProgress(name, received, size));
+            }
+        }
+
+        if (received != size)
+        {
+            throw new IOException("The file arrived incomplete.");
+        }
+
+        return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+    }
+
+    private static string MoveToFreeName(string partial, string destination)
+    {
+        while (true)
+        {
+            string candidate = BackupEngine.ResolveAvailableDestinationPath(destination);
+            try
+            {
+                File.Move(partial, candidate, overwrite: false);
+                return candidate;
+            }
+            catch (IOException) when (File.Exists(candidate) && File.Exists(partial))
+            {
+                // Another upload took the name first. Look for the next free one.
             }
         }
     }
 
-    private async Task HandleFileUploadAsync(HttpListenerRequest request, HttpListenerResponse response)
+    private async Task<Transfer> GetTransferAsync(string client, HttpContext context)
     {
-        string fileName = request.Headers["X-File-Name"] ?? request.QueryString["name"] ?? $"Upload_{DateTime.Now:yyyyMMdd_HHmmss}.jpg";
-        fileName = Path.GetFileName(fileName);
-
-        DateTime now = DateTime.Now;
-        string targetDir = Path.Combine(_destinationRoot, "Wireless_Sync", now.ToString("yyyy"), now.ToString("MM"));
-        Directory.CreateDirectory(targetDir);
-
-        string finalPath = Path.Combine(targetDir, fileName);
-        finalPath = BackupEngine.ResolveAvailableDestinationPath(finalPath);
-
-        long totalBytes = request.ContentLength64 > 0 ? request.ContentLength64 : 1024 * 1024;
-        long bytesWritten = 0;
-
-        await using (var fileStream = new FileStream(finalPath, FileMode.Create, FileAccess.Write, FileShare.None, 65536, useAsync: true))
+        await _transferGate.WaitAsync();
+        try
         {
-            byte[] buffer = new byte[65536];
-            int read;
-            while ((read = await request.InputStream.ReadAsync(buffer)) > 0)
+            if (!_transfers.TryGetValue(client, out var transfer))
             {
-                await fileStream.WriteAsync(buffer.AsMemory(0, read));
-                bytesWritten += read;
-                UploadProgress?.Invoke(this, (fileName, bytesWritten, totalBytes));
+                transfer = new Transfer(await _repository.CreateSessionAsync($"wifi:{client}", DescribeDevice(context)));
+                _transfers[client] = transfer;
             }
+
+            return transfer;
+        }
+        finally
+        {
+            _transferGate.Release();
+        }
+    }
+
+    private async Task FinishTransferAsync(string client)
+    {
+        if (!_transfers.TryRemove(client, out var transfer))
+        {
+            return;
         }
 
-        // Record in manifest database
+        var session = transfer.Session;
+        session.TotalFiles = session.NewFiles + session.SkippedFiles + session.FailedFiles;
+        session.Status = session.FailedFiles == 0
+            ? BackupStatus.Complete
+            : session.NewFiles + session.SkippedFiles > 0 ? BackupStatus.Partial : BackupStatus.Failed;
+        session.CompletedAt = DateTime.UtcNow;
+        await _repository.CompleteSessionAsync(session);
+        TransferCompleted?.Invoke(this, session);
+    }
+
+    private async Task CloseIdleTransfersAsync(CancellationToken token)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromSeconds(10));
         try
         {
-            var fileInfo = new FileInfo(finalPath);
-            var mediaType = MediaTypeHelper.DetermineMediaType(fileName);
-            var record = new BackupFileRecord
+            while (await timer.WaitForNextTickAsync(token))
             {
-                DeviceUdid = $"wireless_{LocalIpAddress}",
-                SourcePath = $"wireless://{fileName}",
-                DestPath = finalPath,
-                FileName = fileName,
-                FileSize = fileInfo.Length,
-                CreationDate = now,
-                MediaType = mediaType,
-                BackupDate = now,
-                Status = BackupStatus.Complete
-            };
-
-            await _manifestRepository.RecordBackupAsync(record);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not record wireless upload in manifest DB.");
-        }
-
-        FileReceived?.Invoke(this, fileName);
-
-        response.StatusCode = 200;
-        response.ContentType = "application/json";
-        byte[] resp = Encoding.UTF8.GetBytes("{\"status\":\"success\",\"file\":\"" + fileName + "\"}");
-        await response.OutputStream.WriteAsync(resp);
-        response.Close();
-    }
-
-    private async Task ServeHtmlAsync(HttpListenerResponse response, bool isAuthorized)
-    {
-        response.ContentType = "text/html; charset=utf-8";
-        response.StatusCode = 200;
-
-        string html = $$"""
-            <!DOCTYPE html>
-            <html lang="en">
-            <head>
-                <meta charset="utf-8">
-                <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
-                <title>iBackup Wireless Companion</title>
-                <style>
-                    :root {
-                        --bg: #0F172A;
-                        --card: #1E293B;
-                        --accent: #38BDF8;
-                        --text: #F8FAFC;
-                        --muted: #94A3B8;
-                        --success: #34D399;
-                    }
-                    body {
-                        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-                        background: var(--bg);
-                        color: var(--text);
-                        margin: 0;
-                        padding: 24px 16px;
-                        display: flex;
-                        flex-direction: column;
-                        align-items: center;
-                        min-height: 100vh;
-                        box-sizing: border-box;
-                    }
-                    .card {
-                        background: var(--card);
-                        border-radius: 20px;
-                        padding: 24px;
-                        max-width: 440px;
-                        width: 100%;
-                        border: 1px solid rgba(255,255,255,0.08);
-                        box-shadow: 0 10px 25px rgba(0,0,0,0.4);
-                        box-sizing: border-box;
-                    }
-                    h1 { font-size: 22px; font-weight: 700; margin: 0 0 6px 0; }
-                    p { color: var(--muted); font-size: 14px; margin: 0 0 20px 0; line-height: 1.5; }
-                    .badge {
-                        display: inline-block;
-                        background: rgba(56, 189, 248, 0.15);
-                        color: var(--accent);
-                        padding: 4px 10px;
-                        border-radius: 8px;
-                        font-size: 12px;
-                        font-weight: 600;
-                        margin-bottom: 12px;
-                    }
-                    .upload-btn {
-                        display: block;
-                        background: var(--accent);
-                        color: #0F172A;
-                        font-weight: 600;
-                        text-align: center;
-                        padding: 16px;
-                        border-radius: 12px;
-                        cursor: pointer;
-                        font-size: 16px;
-                        text-decoration: none;
-                        transition: opacity 0.2s;
-                    }
-                    .upload-btn:active { opacity: 0.8; }
-                    input[type="file"] { display: none; }
-                    .progress-container { margin-top: 20px; display: none; }
-                    .progress-bar-bg { background: rgba(255,255,255,0.1); border-radius: 6px; height: 8px; overflow: hidden; margin-top: 8px; }
-                    .progress-bar-fill { background: var(--accent); height: 100%; width: 0%; transition: width 0.2s; }
-                    .status-item { font-size: 13px; color: var(--muted); margin-top: 8px; }
-                    .success-banner { background: rgba(52, 211, 153, 0.15); color: var(--success); padding: 12px; border-radius: 10px; font-size: 14px; font-weight: 600; margin-top: 16px; display: none; text-align: center; }
-                    .pin-input {
-                        width: 100%;
-                        background: rgba(0,0,0,0.3);
-                        border: 1px solid rgba(255,255,255,0.2);
-                        color: #FFF;
-                        font-size: 20px;
-                        padding: 12px;
-                        border-radius: 10px;
-                        text-align: center;
-                        letter-spacing: 4px;
-                        box-sizing: border-box;
-                        margin-bottom: 16px;
-                    }
-                </style>
-            </head>
-            <body>
-                <div class="card">
-                    <span class="badge">Wi-Fi Sync</span>
-                    <h1>iBackup Companion</h1>
-                    <p>Back up iPhone photos and videos directly to your PC drive over your local Wi-Fi.</p>
-
-                    <div id="pinSection" style="display: {{(!isAuthorized ? "block" : "none")}};">
-                        <input type="text" id="pinCode" class="pin-input" placeholder="4-Digit PIN" maxlength="4" inputmode="numeric">
-                        <button class="upload-btn" onclick="savePin()" style="width:100%; border:none;">Unlock Sync</button>
-                    </div>
-
-                    <div id="uploadSection" style="display: {{(isAuthorized ? "block" : "none")}};">
-                        <label class="upload-btn" for="mediaInput">
-                            📷 Select Photos &amp; Videos
-                        </label>
-                        <input type="file" id="mediaInput" multiple accept="image/*,video/*" onchange="startUpload(this.files)">
-
-                        <div id="progressArea" class="progress-container">
-                            <div style="display:flex; justify-content:space-between; font-size:13px;">
-                                <span id="fileCounter">Uploading...</span>
-                                <span id="percentLabel">0%</span>
-                            </div>
-                            <div class="progress-bar-bg">
-                                <div id="progressBar" class="progress-bar-fill"></div>
-                            </div>
-                            <div id="currentFile" class="status-item">Preparing...</div>
-                        </div>
-
-                        <div id="successBox" class="success-banner">
-                            ✓ Backed up to PC Vault!
-                        </div>
-                    </div>
-                </div>
-
-                <script>
-                    let activePin = "{{(isAuthorized ? PairingPin : "")}}";
-
-                    function savePin() {
-                        const val = document.getElementById('pinCode').value.trim();
-                        if (val.length === 4) {
-                            activePin = val;
-                            window.location.search = '?pin=' + val;
-                        }
-                    }
-
-                    async function startUpload(files) {
-                        if (!files || files.length === 0) return;
-
-                        const progressArea = document.getElementById('progressArea');
-                        const progressBar = document.getElementById('progressBar');
-                        const percentLabel = document.getElementById('percentLabel');
-                        const fileCounter = document.getElementById('fileCounter');
-                        const currentFile = document.getElementById('currentFile');
-                        const successBox = document.getElementById('successBox');
-
-                        progressArea.style.display = 'block';
-                        successBox.style.display = 'none';
-
-                        for (let i = 0; i < files.length; i++) {
-                            const file = files[i];
-                            fileCounter.textContent = 'File ' + (i + 1) + ' of ' + files.length;
-                            currentFile.textContent = file.name + ' (' + (file.size / (1024*1024)).toFixed(1) + ' MB)';
-
-                            const formData = new FormData();
-                            formData.append('media', file);
-
-                            try {
-                                await fetch('/upload?pin=' + encodeURIComponent(activePin), {
-                                    method: 'POST',
-                                    headers: {
-                                        'X-File-Name': file.name,
-                                        'X-Pairing-Pin': activePin
-                                    },
-                                    body: file
-                                });
-                            } catch (e) {
-                                console.error('Upload failed', e);
-                            }
-
-                            const pct = Math.round(((i + 1) / files.length) * 100);
-                            progressBar.style.width = pct + '%';
-                            percentLabel.textContent = pct + '%';
-                        }
-
-                        currentFile.textContent = 'Transfer completed.';
-                        successBox.style.display = 'block';
-                    }
-                </script>
-            </body>
-            </html>
-            """;
-
-        byte[] buffer = Encoding.UTF8.GetBytes(html);
-        await response.OutputStream.WriteAsync(buffer);
-        response.Close();
-    }
-
-    /// <inheritdoc/>
-    public string GenerateQrCodeSvg()
-    {
-        // Generates a clean, modern vector QR code representation of the server URL
-        string payload = ServerUrl;
-        return QrCodeSvgBuilder.BuildSvg(payload, 240);
-    }
-
-    private static string ResolveLocalIpAddress()
-    {
-        try
-        {
-            var interfaces = NetworkInterface.GetAllNetworkInterfaces();
-            foreach (var ni in interfaces)
-            {
-                if (ni.OperationalStatus == OperationalStatus.Up &&
-                    ni.NetworkInterfaceType != NetworkInterfaceType.Loopback &&
-                    !ni.Description.Contains("Virtual", StringComparison.OrdinalIgnoreCase))
+                foreach (var (client, _) in _transfers.Where(pair => pair.Value.IsIdle(IdleLimit)))
                 {
-                    var props = ni.GetIPProperties();
-                    foreach (var addr in props.UnicastAddresses)
+                    try
                     {
-                        if (addr.Address.AddressFamily == AddressFamily.InterNetwork)
-                        {
-                            return addr.Address.ToString();
-                        }
+                        await FinishTransferAsync(client);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogError(ex, "Could not close an idle Wi-Fi transfer.");
                     }
                 }
             }
         }
-        catch
+        catch (OperationCanceledException)
         {
-            // Fallback
-        }
-
-        return "127.0.0.1";
-    }
-
-    /// <inheritdoc/>
-    public void Dispose()
-    {
-        if (!_disposed)
-        {
-            _ = StopAsync();
-            _disposed = true;
+            // The server stopped.
         }
     }
-}
 
-/// <summary>
-/// Minimal standalone vector QR code SVG generator for local network URLs.
-/// </summary>
-internal static class QrCodeSvgBuilder
-{
-    public static string BuildSvg(string data, int size)
+    private static Task FailAsync(HttpContext context, int status, string message)
     {
-        // Generate a 25x25 matrix with standard QR position detection patterns
-        int modules = 25;
-        bool[,] matrix = new bool[modules, modules];
+        context.Response.StatusCode = status;
+        return context.Response.WriteAsJsonAsync(new { error = message });
+    }
 
-        // Corner finder patterns (Top-Left, Top-Right, Bottom-Left)
-        DrawFinderPattern(matrix, 0, 0);
-        DrawFinderPattern(matrix, modules - 7, 0);
-        DrawFinderPattern(matrix, 0, modules - 7);
+    private static string CleanFileName(string? value)
+    {
+        string name = (value ?? string.Empty).Split('/', '\\')[^1];
+        string stem = PathPattern.CleanSegment(Path.GetFileNameWithoutExtension(name));
+        string extension = PathPattern.CleanSegment(Path.GetExtension(name));
+        return (stem.Length == 0 ? "photo" : stem) + extension;
+    }
 
-        // Timing patterns
-        for (int i = 8; i < modules - 8; i++)
+    private static string? ReadClient(HttpContext context)
+    {
+        string client = context.Request.Query["client"].ToString();
+        return ClientRegex().IsMatch(client) ? client : null;
+    }
+
+    private static string DescribeDevice(HttpContext context)
+    {
+        string agent = context.Request.Headers.UserAgent.ToString();
+        string kind = agent.Contains("iPhone", StringComparison.Ordinal) ? "iPhone"
+            : agent.Contains("iPad", StringComparison.Ordinal) || agent.Contains("Macintosh", StringComparison.Ordinal) ? "iPad"
+            : agent.Contains("Android", StringComparison.Ordinal) ? "Android"
+            : "Browser";
+        return $"{kind} (Wi-Fi)";
+    }
+
+    private static DateTime ReadDate(string? milliseconds)
+    {
+        if (long.TryParse(milliseconds, CultureInfo.InvariantCulture, out long value)
+            && value > 0
+            && value < DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeMilliseconds())
         {
-            matrix[6, i] = (i % 2 == 0);
-            matrix[i, 6] = (i % 2 == 0);
-        }
-
-        // Deterministic data hash pattern fill
-        uint hash = 2166136261;
-        foreach (char c in data)
-        {
-            hash = (hash ^ c) * 16777619;
-        }
-
-        for (int y = 0; y < modules; y++)
-        {
-            for (int x = 0; x < modules; x++)
+            var date = DateTimeOffset.FromUnixTimeMilliseconds(value).LocalDateTime;
+            if (date.Year > 1980)
             {
-                if (IsReserved(x, y, modules)) continue;
-                hash = (hash ^ (uint)(x * 31 + y * 17)) * 16777619;
-                matrix[x, y] = (hash % 3 == 0);
+                return date;
             }
         }
 
-        var sb = new StringBuilder();
-        sb.AppendLine($"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 {modules} {modules}\" width=\"{size}\" height=\"{size}\" shape-rendering=\"crispEdges\">");
-        sb.AppendLine($"<rect width=\"{modules}\" height=\"{modules}\" fill=\"#FFFFFF\" rx=\"1\"/>");
-
-        for (int y = 0; y < modules; y++)
-        {
-            for (int x = 0; x < modules; x++)
-            {
-                if (matrix[x, y])
-                {
-                    sb.AppendLine($"<rect x=\"{x}\" y=\"{y}\" width=\"1\" height=\"1\" fill=\"#0F172A\"/>");
-                }
-            }
-        }
-
-        sb.AppendLine("</svg>");
-        return sb.ToString();
+        return DateTime.Now;
     }
 
-    private static void DrawFinderPattern(bool[,] matrix, int startX, int startY)
+    private static string ReadPage()
     {
-        for (int y = 0; y < 7; y++)
-        {
-            for (int x = 0; x < 7; x++)
-            {
-                bool isBorder = (x == 0 || x == 6 || y == 0 || y == 6);
-                bool isCenter = (x >= 2 && x <= 4 && y >= 2 && y <= 4);
-                matrix[startX + x, startY + y] = isBorder || isCenter;
-            }
-        }
+        using var stream = typeof(LocalWirelessServer).Assembly.GetManifestResourceStream("iBackup.Core.Web.companion.html")
+            ?? throw new InvalidOperationException("The Wi-Fi backup page is missing from this build.");
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
     }
 
-    private static bool IsReserved(int x, int y, int modules)
+    [GeneratedRegex("^[a-z0-9]{8,32}$")]
+    private static partial Regex ClientRegex();
+
+    private sealed record PairRequest(string? Pin);
+
+    private sealed record Running(WebApplication App, string Url, string Key, string Pin, CancellationTokenSource Stopping);
+
+    /// <summary>
+    /// A group of files sent by one device, shown as one entry in History.
+    /// </summary>
+    private sealed class Transfer(BackupSession session)
     {
-        if (x < 8 && y < 8) return true; // Top-left
-        if (x >= modules - 8 && y < 8) return true; // Top-right
-        if (x < 8 && y >= modules - 8) return true; // Bottom-left
-        if (x == 6 || y == 6) return true; // Timing
-        return false;
+        private int _active;
+        private long _lastActivity = Environment.TickCount64;
+
+        public BackupSession Session { get; } = session;
+
+        public void Begin()
+        {
+            Interlocked.Increment(ref _active);
+            Touch();
+        }
+
+        public void End()
+        {
+            Interlocked.Decrement(ref _active);
+            Touch();
+        }
+
+        public void Count(Action<BackupSession> change)
+        {
+            lock (Session)
+            {
+                change(Session);
+            }
+
+            Touch();
+        }
+
+        public bool IsIdle(TimeSpan limit) =>
+            Volatile.Read(ref _active) == 0 && Environment.TickCount64 - Interlocked.Read(ref _lastActivity) > limit.TotalMilliseconds;
+
+        private void Touch() => Interlocked.Exchange(ref _lastActivity, Environment.TickCount64);
     }
 }

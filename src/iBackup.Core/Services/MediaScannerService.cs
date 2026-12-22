@@ -131,7 +131,8 @@ public sealed class MediaScannerService : IMediaScanner
                     }
 
                     long fileSize = fileInfo != null ? (long)fileInfo.Length : 0L;
-                    DateTime creationDate = fileInfo?.CreationTime ?? DateTime.Now;
+                    // Using the current time here would make the file look new on every run.
+                    DateTime creationDate = fileInfo?.CreationTime ?? fileInfo?.LastWriteTime ?? DateTime.UnixEpoch;
                     DateTime? modificationDate = fileInfo?.LastWriteTime;
 
                     string baseName = Path.GetFileNameWithoutExtension(fileName);
@@ -179,6 +180,39 @@ public sealed class MediaScannerService : IMediaScanner
         }
 
         return count;
+    }
+
+    /// <inheritdoc/>
+    public Task<bool> IsAccessibleAsync(DeviceInfo device)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        return Task.Run(() =>
+        {
+            try
+            {
+                var mediaDevice = FindDevice(device);
+                if (mediaDevice == null)
+                {
+                    return false;
+                }
+
+                mediaDevice.Connect();
+                try
+                {
+                    // A locked iPhone connects but lists no folders.
+                    return FindDcimDirectories(mediaDevice).Any(root => mediaDevice.GetDirectories(root)?.Length > 0);
+                }
+                finally
+                {
+                    mediaDevice.Disconnect();
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "The photo library of {DeviceName} is not accessible yet.", device.Name);
+                return false;
+            }
+        });
     }
 
     private static MediaType DetermineLiveOrMediaType(

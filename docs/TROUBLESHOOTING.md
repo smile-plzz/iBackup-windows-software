@@ -12,19 +12,41 @@ If iCloud Photos uses **Optimize iPhone Storage**, some full-resolution original
 
 ## The backup folder cannot be used
 
-OneDrive can sometimes report a Pictures path that is not currently available. Use **Browse** to choose an existing local folder or connected external drive. iBackup validates the folder before scanning the phone.
+iBackup checks the folder before it reads the phone.
+
+- **Windows did not let iBackup write.** Controlled folder access protects Documents, Pictures, and similar folders. Open **Windows Security**, **Virus & threat protection**, **Ransomware protection**, **Allow an app through Controlled folder access**, and add `iBackup.exe`. You can also choose a folder that is not protected.
+- **The drive is not connected.** Connect it, or choose **Change folder**.
+- **Not enough space.** Free some space, or use **Choose what to copy** to copy less.
+
+## The phone cannot open the Wi-Fi page
+
+1. Check that the phone and PC are on the same network. Guest networks often block devices from reaching each other.
+2. Allow iBackup on private networks in Windows Firewall, and check that Windows treats your Wi-Fi as a private network.
+3. If a VPN is on, turn it off on both devices.
+4. If the port is taken, choose another one in **Settings**, **Wi-Fi**.
+
+After several wrong PINs, a phone has to wait five minutes.
+
+## A scheduled backup did not run
+
+iBackup must be running, in a window or in the notification area, and the phone must be connected and unlocked. Turn on **Start with Windows** and **Catch up on missed backups**.
 
 ## Understanding the status
 
-- **Ready**: An Apple mobile device is detected.
-- **Scanning**: iBackup is discovering supported photos and videos. The number found updates live.
-- **Copying**: Files are transferring to the selected folder.
-- **Complete**: The summary lists copied, skipped, and failed files.
-- **Needs attention**: The message explains the access, destination, or transfer problem.
+- **Looking for new photos and videos**: The number found updates live.
+- **Copying to your PC**: Files are transferring to the backup folder.
+- **Complete**: Every file is on your PC.
+- **Some files not copied**: Open the backup in **History** to see why, and to try again.
+- **Cancelled**: Files copied before you cancelled are kept.
+- **Failed**: The backup stopped early or copied nothing. The message explains why.
+
+## Going back to an older version
+
+Before converting its database, iBackup saves a copy as `manifest.db.before-v3-from-v0.bak` in `%LOCALAPPDATA%\iBackup`. To go back, quit iBackup and rename that copy to `manifest.db`.
 
 ## Diagnostic logs
 
-Open **Having trouble accessing iPhone photos?** on the Home screen and choose **Open diagnostic logs**. Logs are stored under `%LOCALAPPDATA%\iBackup\logs` and contain technical errors and transfer results. They do not contain photo or video contents.
+Open **Settings** and find **Diagnostic logs**. Logs are stored under `%LOCALAPPDATA%\iBackup\logs` and contain technical errors and transfer results. They do not contain photo or video contents.
 
 When reporting a problem, include:
 

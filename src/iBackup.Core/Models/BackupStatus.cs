@@ -28,5 +28,15 @@ public enum BackupStatus
     /// <summary>
     /// The backup operation is currently executing.
     /// </summary>
-    InProgress
+    InProgress,
+
+    /// <summary>
+    /// The backup was stopped by the user. Files copied before that are kept.
+    /// </summary>
+    Cancelled,
+
+    /// <summary>
+    /// A previously recorded copy can no longer be found in the backup folder.
+    /// </summary>
+    Missing
 }

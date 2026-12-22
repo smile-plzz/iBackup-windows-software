@@ -1,24 +1,29 @@
-using Microsoft.UI.Xaml.Controls;
-using iBackup.App.ViewModels;
-
 namespace iBackup.App.Views;
 
+using iBackup.App.Helpers;
+using iBackup.App.ViewModels;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+
 /// <summary>
-/// History view presenting a chronological record of executed backup sessions and their status metrics.
+/// The list of past backups.
 /// </summary>
 public sealed partial class HistoryPage : Page
 {
-    /// <summary>
-    /// Gets the <see cref="HistoryViewModel"/> instance backing this view.
-    /// </summary>
-    public HistoryViewModel ViewModel { get; }
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="HistoryPage"/> class.
-    /// </summary>
+    /// <summary>Initializes a new instance of the <see cref="HistoryPage"/> class.</summary>
     public HistoryPage()
     {
-        InitializeComponent();
         ViewModel = App.GetService<HistoryViewModel>();
+        InitializeComponent();
+        Loaded += async (_, _) => await ViewModel.LoadAsync();
     }
+
+    /// <summary>Gets the page state.</summary>
+    public HistoryViewModel ViewModel { get; }
+
+    private void Session_Click(object sender, ItemClickEventArgs e) =>
+        App.MainWindow?.Open(typeof(SessionPage), ((SessionItem)e.ClickedItem).Session.Id);
+
+    private async void Export_Click(object sender, RoutedEventArgs e) =>
+        await FileDialogs.SaveTextAsync($"iBackup history {DateTime.Now:yyyy-MM-dd}", "CSV file", ".csv", await ViewModel.CreateCsvAsync());
 }

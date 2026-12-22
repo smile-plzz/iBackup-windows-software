@@ -28,3 +28,10 @@
   - Unit test suite: 51 passed, 0 failed, 0 skipped.
   - Full solution build: 0 errors, 0 warnings.
   - Self-contained portable publish: verified `artifacts/win-x64/iBackup.exe`.
+
+## [2026-12-23] v0.3.0
+- Found that several 0.2.0 features did not work: Wi-Fi backup was unreachable without administrator rights, settings stopped applying after a device's first backup, and tray, startup, and schedule options had no effect. 0.2.0 was never tagged or published.
+- Rebuilt settings, scheduling, copying, and Wi-Fi backup in the core, with a database migration.
+- Redesigned the app, and added preview, library, session details, verification, and customization.
+- Verification: 114 core tests passed. The app was checked with a simulated phone in light, dark, narrow, and compact layouts. The migration ran on a copy of a real older database. The phone page was checked in a desktop browser.
+- Not verified: a real iPhone over USB or Wi-Fi, and the Windows Firewall prompt.

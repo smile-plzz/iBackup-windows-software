@@ -71,9 +71,9 @@ public static class MediaTypeHelper
             return MediaType.Raw;
         }
 
-        // Check Screenshot (PNG files or names containing screenshot)
+        // iPhone screenshots are named like photos (IMG_0001.PNG), but the camera itself never writes PNG files.
         if (nameWithoutExt.Contains("screenshot", StringComparison.OrdinalIgnoreCase) ||
-            (ext.Equals(".png", StringComparison.OrdinalIgnoreCase) && !nameWithoutExt.StartsWith("IMG_", StringComparison.OrdinalIgnoreCase)))
+            ext.Equals(".png", StringComparison.OrdinalIgnoreCase))
         {
             return MediaType.Screenshot;
         }

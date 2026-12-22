@@ -13,6 +13,9 @@ public static class StartupHelper
     private const string AppName = "iBackup";
     private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
+    /// <summary>The argument that starts the app in the notification area.</summary>
+    public const string MinimizedArgument = "--minimized";
+
     /// <summary>
     /// Gets a value indicating whether the application is set to start with Windows.
     /// </summary>
@@ -58,7 +61,7 @@ public static class StartupHelper
                 string? exePath = Process.GetCurrentProcess().MainModule?.FileName;
                 if (!string.IsNullOrWhiteSpace(exePath))
                 {
-                    key.SetValue(AppName, $"\"{exePath}\" --minimized");
+                    key.SetValue(AppName, $"\"{exePath}\" {MinimizedArgument}");
                 }
             }
             else
