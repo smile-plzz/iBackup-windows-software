@@ -30,8 +30,10 @@ public static class AppPaths
     public static string LogDirectory => Path.Combine(DataDirectory, "logs");
 
     /// <summary>
-    /// Gets the backup folder suggested before the user has chosen one.
+    /// Gets the backup folder suggested before the user has chosen one. Test runs stay inside their data folder.
     /// </summary>
     public static string DefaultDestination =>
-        Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "iBackup");
+        string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(DataDirectoryVariable))
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.MyPictures), "iBackup")
+            : Path.Combine(DataDirectory, "Pictures");
 }

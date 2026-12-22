@@ -1,48 +1,86 @@
-using System;
-using System.Diagnostics;
-using System.IO;
-using System.Threading;
-using System.Threading.Tasks;
+namespace iBackup.App.ViewModels;
+
+using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
-using Microsoft.UI.Dispatching;
-using Microsoft.UI.Xaml.Controls;
-using iBackup.App.Converters;
+using iBackup.App.Helpers;
+using iBackup.App.Services;
+using iBackup.Core.Exceptions;
 using iBackup.Core.Interfaces;
 using iBackup.Core.Models;
 using iBackup.Core.Services;
-
-namespace iBackup.App.ViewModels;
+using Microsoft.Extensions.Logging;
+using Microsoft.UI.Dispatching;
+using Microsoft.UI.Xaml.Controls;
 
 /// <summary>
-/// ViewModel for the main dashboard view, managing device connection status,
-/// backup execution lifecycle, storage meters, automated scheduling, and live transfer progress reporting.
+/// Home page state. One instance lives as long as the app, because it also runs automatic backups.
 /// </summary>
-public partial class MainViewModel : ObservableObject
+public sealed partial class MainViewModel : ObservableObject
 {
-    private readonly IDeviceMonitor _deviceMonitor;
-    private readonly IBackupEngine _backupEngine;
-    private readonly IManifestRepository _manifestRepository;
-    private readonly IBackupSchedulerService _schedulerService;
-    private readonly DispatcherQueue? _dispatcherQueue;
-    private CancellationTokenSource? _backupCts;
+    private static readonly TimeSpan UnlockCheckInterval = TimeSpan.FromSeconds(10);
+    private const int UnlockChecks = 30;
+
+    private readonly IDeviceMonitor _monitor;
+    private readonly IBackupEngine _engine;
+    private readonly IMediaScanner _scanner;
+    private readonly IManifestRepository _repository;
+    private readonly IBackupSchedulerService _scheduler;
+    private readonly ISettingsStore _settings;
+    private readonly Notifier _notifier;
+    private readonly ILogger<MainViewModel> _logger;
+    private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
+
+    private DateTime? _attemptedSlot;
+    private bool _isWaitingForUnlock;
 
     [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(StartBackupCommand))]
-    private DeviceInfo? _connectedDevice;
+    [NotifyPropertyChangedFor(nameof(IsConnected), nameof(IsIdleAndConnected), nameof(HeroTitle), nameof(HeroText), nameof(DestinationPath), nameof(DestinationNote), nameof(StorageText), nameof(StoragePercent), nameof(HasStorage), nameof(AutoBackup))]
+    [NotifyCanExecuteChangedFor(nameof(StartCommand))]
+    private DeviceInfo? _device;
 
     [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(StartBackupCommand))]
-    private string _destinationPath = string.Empty;
+    [NotifyPropertyChangedFor(nameof(IsIdleAndConnected), nameof(HeroTitle), nameof(HeroText), nameof(PauseText))]
+    [NotifyCanExecuteChangedFor(nameof(StartCommand), nameof(PauseCommand), nameof(CancelCommand))]
+    private bool _isBusy;
 
     [ObservableProperty]
-    private string _statusText = "Waiting for device...";
+    [NotifyPropertyChangedFor(nameof(HeroTitle), nameof(HeroText))]
+    private bool _isScanning;
 
     [ObservableProperty]
-    private string _activityStage = "Waiting";
+    [NotifyPropertyChangedFor(nameof(HeroTitle), nameof(HeroText), nameof(PauseText))]
+    private bool _isPaused;
 
     [ObservableProperty]
-    private string _startButtonText = "Start Backup";
+    private bool _isStopping;
+
+    [ObservableProperty]
+    private double _progressPercent;
+
+    [ObservableProperty]
+    private string _filesText = string.Empty;
+
+    [ObservableProperty]
+    private string _bytesText = string.Empty;
+
+    [ObservableProperty]
+    private string _speedText = string.Empty;
+
+    [ObservableProperty]
+    private string _timeLeftText = string.Empty;
+
+    [ObservableProperty]
+    private string _currentFile = string.Empty;
+
+    [ObservableProperty]
+    private string _statsFiles = "0";
+
+    [ObservableProperty]
+    private string _statsSize = "0 B";
+
+    [ObservableProperty]
+    private string _statsLast = "Never";
 
     [ObservableProperty]
     private bool _isMessageOpen;
@@ -54,569 +92,470 @@ public partial class MainViewModel : ObservableObject
     private string _messageText = string.Empty;
 
     [ObservableProperty]
-    private InfoBarSeverity _messageSeverity = InfoBarSeverity.Informational;
+    private InfoBarSeverity _messageSeverity;
 
     [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(StartBackupCommand))]
-    [NotifyCanExecuteChangedFor(nameof(PauseResumeCommand))]
-    [NotifyCanExecuteChangedFor(nameof(CancelBackupCommand))]
-    private bool _isBackingUp;
-
-    [ObservableProperty]
-    private bool _isPaused;
-
-    public string PauseResumeButtonText => IsPaused ? "Resume" : "Pause";
-
-    partial void OnIsPausedChanged(bool value)
-    {
-        OnPropertyChanged(nameof(PauseResumeButtonText));
-    }
-
-    [ObservableProperty]
-    [NotifyCanExecuteChangedFor(nameof(StartBackupCommand))]
-    private bool _isDeviceConnected;
-
-    [ObservableProperty]
-    private bool _isScanning;
-
-    [ObservableProperty]
-    private double _progressPercent;
-
-    [ObservableProperty]
-    private string _filesProgress = "0 / 0";
-
-    [ObservableProperty]
-    private string _bytesProgress = "0 B / 0 B";
-
-    [ObservableProperty]
-    private string _estimatedTimeRemaining = "--:--";
-
-    [ObservableProperty]
-    private string _lastBackupSummary = "No backups recorded yet.";
-
-    [ObservableProperty]
-    private bool _autoBackupOnConnect;
-
-    [ObservableProperty]
-    private bool _minimizeToTray = true;
-
-    [ObservableProperty]
-    private double _deviceStoragePercent;
-
-    [ObservableProperty]
-    private string _deviceStorageFormatted = string.Empty;
-
-    [ObservableProperty]
-    private string _destinationFreeSpaceSummary = string.Empty;
-
-    [ObservableProperty]
-    private string _connectionModeText = "USB Connection";
-
-    [ObservableProperty]
-    private string _nextScheduledBackupSummary = string.Empty;
-
-    /// <summary>
-    /// Event fired when the user requests folder selection via the Browse command.
-    /// </summary>
-    public event Action? RequestBrowseFolder;
+    private int? _messageSessionId;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MainViewModel"/> class.
     /// </summary>
     public MainViewModel(
-        IDeviceMonitor deviceMonitor,
-        IBackupEngine backupEngine,
-        IManifestRepository manifestRepository,
-        IBackupSchedulerService schedulerService)
+        IDeviceMonitor monitor,
+        IBackupEngine engine,
+        IMediaScanner scanner,
+        IManifestRepository repository,
+        IBackupSchedulerService scheduler,
+        ILocalWirelessServer wireless,
+        ISettingsStore settings,
+        Notifier notifier,
+        ILogger<MainViewModel> logger)
     {
-        _deviceMonitor = deviceMonitor ?? throw new ArgumentNullException(nameof(deviceMonitor));
-        _backupEngine = backupEngine ?? throw new ArgumentNullException(nameof(backupEngine));
-        _manifestRepository = manifestRepository ?? throw new ArgumentNullException(nameof(manifestRepository));
-        _schedulerService = schedulerService ?? throw new ArgumentNullException(nameof(schedulerService));
-        _dispatcherQueue = DispatcherQueue.GetForCurrentThread();
+        _monitor = monitor;
+        _engine = engine;
+        _scanner = scanner;
+        _repository = repository;
+        _scheduler = scheduler;
+        _settings = settings;
+        _notifier = notifier;
+        _logger = logger;
 
-        // Default backup destination to Pictures\iBackup
-        var defaultPictures = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
-        DestinationPath = Path.Combine(defaultPictures, "iBackup");
+        _monitor.DeviceConnected += (_, device) => RunOnUI(() => OnConnected(device));
+        _monitor.DeviceDisconnected += (_, udid) => RunOnUI(() => OnDisconnected(udid));
+        _engine.ProgressChanged += (_, progress) => RunOnUI(() => OnProgress(progress));
+        _scheduler.ScheduledBackupDue += (_, slot) => RunOnUI(() => OnScheduleDue(slot));
+        _settings.Changed += (_, _) => RunOnUI(() => OnPropertyChanged(string.Empty));
+        wireless.TransferCompleted += (_, session) => RunOnUI(() => OnWirelessTransfer(session));
 
-        // Subscribe to device monitor events
-        _deviceMonitor.DeviceConnected += OnDeviceConnected;
-        _deviceMonitor.DeviceDisconnected += OnDeviceDisconnected;
-
-        // Subscribe to backup engine events
-        _backupEngine.ProgressChanged += OnBackupProgressChanged;
-        _backupEngine.BackupCompleted += OnBackupCompleted;
-        _backupEngine.BackupFailed += OnBackupFailed;
-
-        // Subscribe to schedule triggers
-        _schedulerService.ScheduledBackupTriggered += OnScheduledBackupTriggered;
-
-        // Check for already connected devices on startup
-        CheckInitialDeviceConnection();
-
-        // Load historical stats and update drive status
-        _ = LoadInitialStatsAsync();
-        UpdateStorageAndScheduleInfo();
-    }
-
-    private void UpdateStorageAndScheduleInfo()
-    {
-        // Destination disk space
-        if (!string.IsNullOrWhiteSpace(DestinationPath))
+        foreach (var device in _monitor.GetConnectedDevices())
         {
-            if (BackupEngine.HasSufficientDiskSpace(DestinationPath, 0, out long freeBytes))
-            {
-                DestinationFreeSpaceSummary = $"{FileSizeConverter.FormatBytes(freeBytes)} free on target drive";
-            }
+            OnConnected(device);
         }
 
-        // Schedule countdown
-        var next = _schedulerService.CurrentSchedule.CalculateNextRunTime(DateTime.Now);
-        NextScheduledBackupSummary = next.HasValue
-            ? $"Next scheduled sync: {next.Value:g}"
-            : "No schedule active";
+        _ = RefreshStatsAsync();
     }
 
-    private void OnScheduledBackupTriggered(object? sender, DateTime triggerTime)
+    /// <summary>Gets every connected device.</summary>
+    public ObservableCollection<DeviceInfo> Devices { get; } = [];
+
+    /// <summary>Gets a value indicating whether there is more than one device to choose from.</summary>
+    public bool HasSeveralDevices => Devices.Count > 1;
+
+    /// <summary>Gets a value indicating whether a device is connected.</summary>
+    public bool IsConnected => Device != null;
+
+    /// <summary>Gets a value indicating whether a backup can be started.</summary>
+    public bool IsIdleAndConnected => IsConnected && !IsBusy;
+
+    /// <summary>Gets the main status line.</summary>
+    public string HeroTitle => IsBusy
+        ? IsPaused ? "Paused" : IsScanning ? "Looking for new photos and videos" : "Copying to your PC"
+        : Device?.Name ?? "Connect your iPhone or iPad";
+
+    /// <summary>Gets the line under the main status.</summary>
+    public string HeroText => IsBusy
+        ? IsPaused ? "The current file finishes first. Resume when you are ready." : "Keep the device unlocked and connected."
+        : IsConnected ? "Connected with USB. Keep it unlocked while copying." : "Use a USB cable, unlock the device, and tap Trust. You can also send files over Wi-Fi.";
+
+    /// <summary>Gets the pause button text.</summary>
+    public string PauseText => IsPaused ? "Resume" : "Pause";
+
+    /// <summary>Gets the folder used for the current device.</summary>
+    public string DestinationPath => _settings.Resolve(Device?.Udid).DestinationPath;
+
+    /// <summary>Gets free space, and whether the folder belongs to this device only.</summary>
+    public string DestinationNote
     {
-        RunOnUIThread(() =>
+        get
         {
-            if (IsDeviceConnected && !IsBackingUp && CanStartBackup)
-            {
-                ShowMessage("Scheduled backup starting", "Executing scheduled automatic media backup...", InfoBarSeverity.Informational);
-                _ = StartBackupAsync();
-            }
-            else if (!IsDeviceConnected)
-            {
-                ShowMessage("Scheduled backup ready", "A scheduled backup is due. Connect your iPhone via USB or Wi-Fi to begin.", InfoBarSeverity.Informational);
-            }
-        });
+            string space = BackupEngine.GetFreeSpace(DestinationPath) is { } free ? $"{Format.Size(free)} free" : "Free space unknown";
+            return Device != null && _settings.GetDevice(Device.Udid).DestinationPath != null ? $"{space}. Used for {Device.Name} only." : space;
+        }
     }
+
+    /// <summary>Gets a value indicating whether the device reported its storage.</summary>
+    public bool HasStorage => Device?.TotalStorageBytes > 0;
+
+    /// <summary>Gets how full the device is, from 0 to 100.</summary>
+    public double StoragePercent => Device is { TotalStorageBytes: > 0 } device ? 100.0 * device.UsedStorageBytes / device.TotalStorageBytes : 0;
+
+    /// <summary>Gets the device storage summary.</summary>
+    public string StorageText => HasStorage ? $"{Device!.FriendlyStorageSummary} used on this device" : string.Empty;
+
+    /// <summary>Gets or sets a value indicating whether a backup starts when this device connects.</summary>
+    public bool AutoBackup
+    {
+        get => _settings.Resolve(Device?.Udid).AutoBackup;
+        set
+        {
+            if (value != AutoBackup)
+            {
+                _ = Device == null
+                    ? _settings.UpdateAsync(preferences => preferences.AutoBackup = value)
+                    : _settings.UpdateDeviceAsync(Device.Udid, device => device.AutoBackup = value == _settings.Preferences.AutoBackup ? null : value);
+            }
+        }
+    }
+
+    /// <summary>Gets the next scheduled run.</summary>
+    public string ScheduleText => _settings.Preferences.Schedule.CalculateNextRunTime(DateTime.Now) is { } next
+        ? $"Next: {Format.When(next)}"
+        : "No schedule set";
+
+    /// <summary>Gets a value indicating whether Home shows totals.</summary>
+    public bool ShowStats => _settings.Preferences.ShowStatsCard;
+
+    /// <summary>Gets a value indicating whether Home shows automation.</summary>
+    public bool ShowAutomation => _settings.Preferences.ShowAutomationCard;
+
+    /// <summary>Gets a value indicating whether Home shows help.</summary>
+    public bool ShowHelp => _settings.Preferences.ShowHelpCard;
+
+    /// <summary>Gets a value indicating whether the message can open a session.</summary>
+    public bool HasMessageSession => MessageSessionId != null;
 
     /// <summary>
-    /// Checks if a device is already connected at launch time.
+    /// Copies exactly these files.
     /// </summary>
-    private void CheckInitialDeviceConnection()
-    {
-        try
-        {
-            var connectedDevices = _deviceMonitor.GetConnectedDevices();
-            if (connectedDevices != null && connectedDevices.Count > 0)
-            {
-                var device = connectedDevices[0];
-                ConnectedDevice = device;
-                IsDeviceConnected = true;
-                StatusText = $"Connected to {device.Name}";
-                ActivityStage = "Ready";
-                ConnectionModeText = device.Model.Contains("Wi-Fi", StringComparison.OrdinalIgnoreCase) ? "Wi-Fi Sync" : "USB Connection";
-
-                if (device.TotalStorageBytes > 0)
-                {
-                    DeviceStoragePercent = Math.Clamp((double)device.UsedStorageBytes / device.TotalStorageBytes * 100.0, 0.0, 100.0);
-                    DeviceStorageFormatted = device.FriendlyStorageSummary;
-                }
-
-                ShowMessage(
-                    "iPhone ready",
-                    "Keep the iPhone unlocked and trusted while scanning and copying media.",
-                    InfoBarSeverity.Success);
-                _ = LoadDeviceSettingsAsync(device.Udid);
-            }
-        }
-        catch
-        {
-            IsDeviceConnected = false;
-        }
-    }
+    public Task StartSelectionAsync(IReadOnlyList<ScannedFile> files) => RunBackupAsync(files, automatic: false);
 
     /// <summary>
-    /// Loads saved settings for the specified device.
+    /// Changes the folder for the current device, or for all devices when none is connected.
     /// </summary>
-    private async Task LoadDeviceSettingsAsync(string udid)
+    public async Task SetDestinationAsync(string path)
     {
-        try
+        // The first folder chosen is a general choice. Later ones stay with devices that already have their own.
+        if (Device != null && _settings.GetDevice(Device.Udid).DestinationPath != null)
         {
-            var settings = await _manifestRepository.GetDeviceSettingsAsync(udid)
-                ?? await _manifestRepository.GetDeviceSettingsAsync("global_default");
-
-            if (settings != null)
-            {
-                RunOnUIThread(() =>
-                {
-                    if (!string.IsNullOrWhiteSpace(settings.DestinationPath))
-                    {
-                        DestinationPath = settings.DestinationPath;
-                    }
-                    AutoBackupOnConnect = settings.AutoBackup;
-                    UpdateStorageAndScheduleInfo();
-                });
-            }
-        }
-        catch
-        {
-            // Ignored - use defaults
-        }
-    }
-
-    /// <summary>
-    /// Loads initial backup statistics from the manifest repository.
-    /// </summary>
-    private async Task LoadInitialStatsAsync()
-    {
-        try
-        {
-            if (ConnectedDevice == null)
-            {
-                return;
-            }
-
-            var stats = await _manifestRepository.GetStatsAsync(ConnectedDevice.Udid);
-            if (stats.TotalSessions > 0)
-            {
-                RunOnUIThread(() =>
-                {
-                    LastBackupSummary = $"Total backups: {stats.TotalSessions:N0} | {stats.TotalBackedUpFiles:N0} files ({FileSizeConverter.FormatBytes(stats.TotalBackedUpBytes)})";
-                });
-            }
-        }
-        catch
-        {
-            // Ignored - use default summary
-        }
-    }
-
-    private bool CanStartBackup => IsDeviceConnected && !IsBackingUp && !string.IsNullOrWhiteSpace(DestinationPath);
-
-    private bool CanPauseResume => IsBackingUp;
-
-    private bool CanCancelBackup => IsBackingUp;
-
-    /// <summary>
-    /// Starts the backup operation for the currently connected device.
-    /// </summary>
-    [RelayCommand(CanExecute = nameof(CanStartBackup))]
-    public async Task StartBackupAsync()
-    {
-        if (IsBackingUp || _backupEngine.IsRunning) return;
-        if (ConnectedDevice == null || string.IsNullOrWhiteSpace(DestinationPath))
-        {
-            ShowMessage("Choose a backup folder", "Select a writable destination before starting the backup.", InfoBarSeverity.Warning);
-            return;
-        }
-
-        try
-        {
-            try
-            {
-                Directory.CreateDirectory(DestinationPath);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
-            {
-                ActivityStage = "Needs attention";
-                StatusText = "Backup folder is not available.";
-                ShowMessage(
-                    "Choose another backup folder",
-                    $"iBackup could not use “{DestinationPath}”. Select a local folder or connected drive and try again.",
-                    InfoBarSeverity.Error);
-                return;
-            }
-
-            IsBackingUp = true;
-            IsPaused = false;
-            IsScanning = true;
-            IsMessageOpen = false;
-            ActivityStage = "Scanning";
-            StartButtonText = "Scanning...";
-            ProgressPercent = 0;
-            FilesProgress = "Looking for media";
-            BytesProgress = "Not started";
-            EstimatedTimeRemaining = "After scan";
-            StatusText = $"Scanning media on {ConnectedDevice.Name}...";
-
-            _backupCts = new CancellationTokenSource();
-
-            // Load saved user preferences from SQLite
-            var savedSettings = await _manifestRepository.GetDeviceSettingsAsync(ConnectedDevice.Udid)
-                ?? await _manifestRepository.GetDeviceSettingsAsync("global_default");
-
-            var settings = new BackupSettings
-            {
-                DeviceUdid = ConnectedDevice.Udid,
-                DestinationPath = DestinationPath,
-                AutoBackup = AutoBackupOnConnect,
-                OrganizationMode = savedSettings?.OrganizationMode ?? FileOrganizationMode.ByYearMonth,
-                IncludePhotos = savedSettings?.IncludePhotos ?? true,
-                IncludeVideos = savedSettings?.IncludeVideos ?? true,
-                IncludeRaw = savedSettings?.IncludeRaw ?? true,
-                IncludeScreenshots = savedSettings?.IncludeScreenshots ?? true,
-                VerifyIntegrity = savedSettings?.VerifyIntegrity ?? false,
-                MinimizeToTray = MinimizeToTray
-            };
-
-            // Save device settings
-            try
-            {
-                await _manifestRepository.SaveDeviceSettingsAsync(settings);
-            }
-            catch
-            {
-                // Non-fatal
-            }
-
-            var device = ConnectedDevice;
-            var token = _backupCts.Token;
-
-            await Task.Run(() => _backupEngine.StartBackupAsync(device, settings, token));
-        }
-        catch (OperationCanceledException)
-        {
-            ActivityStage = "Cancelled";
-            StatusText = "Backup was cancelled.";
-            ShowMessage("Backup cancelled", "Completed copies remain in your backup folder. You can retry the remaining files.", InfoBarSeverity.Warning);
-        }
-        catch (Exception ex)
-        {
-            ActivityStage = "Needs attention";
-            StatusText = $"Backup error: {ex.Message}";
-            ShowMessage("Backup could not continue", ex.Message, InfoBarSeverity.Error);
-        }
-        finally
-        {
-            IsBackingUp = false;
-            IsScanning = false;
-            IsPaused = false;
-            StartButtonText = "Start Backup";
-            UpdateStorageAndScheduleInfo();
-        }
-    }
-
-    [RelayCommand(CanExecute = nameof(CanPauseResume))]
-    public void PauseResume()
-    {
-        if (!IsBackingUp) return;
-
-        if (IsPaused)
-        {
-            _backupEngine.Resume();
-            IsPaused = false;
-            ActivityStage = "Copying";
-            StatusText = "Backup resumed.";
+            await _settings.UpdateDeviceAsync(Device.Udid, device => device.DestinationPath = path == _settings.Preferences.DestinationPath ? null : path);
         }
         else
         {
-            _backupEngine.Pause();
-            IsPaused = true;
-            ActivityStage = "Paused";
-            StatusText = "Backup paused.";
+            await _settings.UpdateAsync(preferences => preferences.DestinationPath = path);
         }
     }
 
-    [RelayCommand(CanExecute = nameof(CanCancelBackup))]
-    public void CancelBackup()
+    /// <summary>
+    /// Reloads the totals.
+    /// </summary>
+    public async Task RefreshStatsAsync()
     {
-        if (!IsBackingUp) return;
-
-        ActivityStage = "Cancelling";
-        StatusText = "Cancelling backup...";
-        _backupEngine.Cancel();
-        _backupCts?.Cancel();
-    }
-
-    [RelayCommand]
-    public void BrowseDestination()
-    {
-        RequestBrowseFolder?.Invoke();
-    }
-
-    [RelayCommand]
-    public void OpenDestination()
-    {
-        OpenFolder(DestinationPath, "Choose a backup folder first.");
-    }
-
-    [RelayCommand]
-    public void OpenLogs()
-    {
-        var localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        var logDirectory = Path.Combine(localAppData, "iBackup", "logs");
-        OpenFolder(logDirectory, "Diagnostic logs are not available yet.");
-    }
-
-    private void OnDeviceConnected(object? sender, DeviceInfo device)
-    {
-        RunOnUIThread(() =>
+        try
         {
-            ConnectedDevice = device;
-            IsDeviceConnected = true;
-            StatusText = $"Connected to {device.Name}";
-            ActivityStage = "Ready";
-            ConnectionModeText = device.Model.Contains("Wi-Fi", StringComparison.OrdinalIgnoreCase) ? "Wi-Fi Sync" : "USB Connection";
-
-            if (device.TotalStorageBytes > 0)
-            {
-                DeviceStoragePercent = Math.Clamp((double)device.UsedStorageBytes / device.TotalStorageBytes * 100.0, 0.0, 100.0);
-                DeviceStorageFormatted = device.FriendlyStorageSummary;
-            }
-
-            ShowMessage(
-                "iPhone connected",
-                "Keep the iPhone unlocked and trusted while scanning and copying media.",
-                InfoBarSeverity.Success);
-
-            _ = LoadAndMaybeStartAsync(device.Udid);
-            _ = LoadInitialStatsAsync();
-        });
-    }
-
-    private void OnDeviceDisconnected(object? sender, string deviceId)
-    {
-        RunOnUIThread(() =>
+            var stats = await _repository.GetStatsAsync();
+            StatsFiles = stats.TotalBackedUpFiles.ToString("N0");
+            StatsSize = Format.Size(stats.TotalBackedUpBytes);
+            StatsLast = stats.LastBackupDate is { } last ? Format.When(last) : "Never";
+        }
+        catch (Exception ex)
         {
-            if (ConnectedDevice?.Udid == deviceId)
-            {
-                if (IsBackingUp)
-                {
-                    CancelBackup();
-                }
-
-                ConnectedDevice = null;
-                IsDeviceConnected = false;
-                StatusText = "Device disconnected. Reconnect your iPhone to continue.";
-                ActivityStage = "Disconnected";
-                DeviceStorageFormatted = string.Empty;
-                DeviceStoragePercent = 0;
-
-                ShowMessage(
-                    "iPhone disconnected",
-                    "The device was unplugged or lost connection. Reconnect it and keep it unlocked to resume.",
-                    InfoBarSeverity.Warning);
-            }
-        });
+            _logger.LogError(ex, "Totals could not be read.");
+        }
     }
 
-    private void OnBackupProgressChanged(object? sender, BackupProgress progress)
+    /// <summary>
+    /// Shows a message at the top of Home.
+    /// </summary>
+    public void ShowMessage(string title, string text, InfoBarSeverity severity, int? sessionId = null)
     {
-        RunOnUIThread(() =>
-        {
-            IsScanning = progress.IsScanning;
-
-            if (progress.IsScanning)
-            {
-                ActivityStage = "Scanning";
-                StartButtonText = "Scanning...";
-                StatusText = string.IsNullOrWhiteSpace(progress.CurrentFileName)
-                    ? "Scanning for media files..."
-                    : $"Found {progress.FilesCompleted:N0} files...";
-                FilesProgress = $"{progress.FilesCompleted:N0} found";
-                BytesProgress = "Calculating";
-                EstimatedTimeRemaining = "Scanning";
-                ProgressPercent = 0;
-                return;
-            }
-
-            ActivityStage = IsPaused ? "Paused" : "Copying";
-            StartButtonText = "Backing up...";
-
-            if (progress.TotalFiles > 0)
-            {
-                ProgressPercent = Math.Min(100.0, Math.Max(0.0, (double)progress.FilesCompleted / progress.TotalFiles * 100.0));
-                FilesProgress = $"{progress.FilesCompleted:N0} / {progress.TotalFiles:N0}";
-            }
-
-            if (progress.TotalBytes > 0)
-            {
-                BytesProgress = $"{FileSizeConverter.FormatBytes(progress.BytesCompleted)} / {FileSizeConverter.FormatBytes(progress.TotalBytes)}";
-            }
-
-            EstimatedTimeRemaining = progress.EstimatedSecondsRemaining.HasValue
-                ? TimeSpan.FromSeconds(progress.EstimatedSecondsRemaining.Value).ToString(@"mm\:ss")
-                : "--:--";
-
-            if (!string.IsNullOrWhiteSpace(progress.CurrentFileName))
-            {
-                StatusText = $"Backing up: {progress.CurrentFileName}";
-            }
-        });
-    }
-
-    private void OnBackupCompleted(object? sender, BackupSession session)
-    {
-        RunOnUIThread(() =>
-        {
-            IsBackingUp = false;
-            IsScanning = false;
-            IsPaused = false;
-            ProgressPercent = 100;
-            ActivityStage = session.FailedFiles > 0 ? "Completed with issues" : "Complete";
-            StatusText = $"Backup complete. {session.NewFiles:N0} new files copied, {session.SkippedFiles:N0} already backed up.";
-            LastBackupSummary = $"Last backup: {session.StartedAt:g} - {session.NewFiles:N0} files ({FileSizeConverter.FormatBytes(session.TotalBytes)})";
-            ShowMessage(
-                session.FailedFiles > 0 ? "Backup completed with issues" : "Backup complete",
-                $"Copied {session.NewFiles:N0}, skipped {session.SkippedFiles:N0}, failed {session.FailedFiles:N0}.",
-                session.FailedFiles > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success);
-            _ = LoadInitialStatsAsync();
-        });
-    }
-
-    private void OnBackupFailed(object? sender, Exception ex)
-    {
-        RunOnUIThread(() =>
-        {
-            IsBackingUp = false;
-            IsScanning = false;
-            IsPaused = false;
-            ActivityStage = "Needs attention";
-            StatusText = $"Backup failed: {ex.Message}";
-            ShowMessage("Backup failed", ex.Message, InfoBarSeverity.Error);
-        });
-    }
-
-    private void ShowMessage(string title, string message, InfoBarSeverity severity)
-    {
+        IsMessageOpen = false;
         MessageTitle = title;
-        MessageText = message;
+        MessageText = text;
         MessageSeverity = severity;
+        MessageSessionId = sessionId;
+        OnPropertyChanged(nameof(HasMessageSession));
         IsMessageOpen = true;
     }
 
-    private async Task LoadAndMaybeStartAsync(string udid)
+    /// <summary>
+    /// Stops a running backup and waits briefly for it to clean up.
+    /// </summary>
+    public async Task StopForExitAsync()
     {
-        await LoadDeviceSettingsAsync(udid);
-        if (ConnectedDevice?.Udid == udid && AutoBackupOnConnect && CanStartBackup)
-            await StartBackupAsync();
-    }
-
-    private void OpenFolder(string path, string errorMessage)
-    {
-        try
+        _engine.Cancel();
+        for (int i = 0; i < 50 && _engine.IsRunning; i++)
         {
-            if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
-            {
-                ShowMessage("Folder unavailable", errorMessage, InfoBarSeverity.Warning);
-                return;
-            }
-
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = path,
-                UseShellExecute = true
-            });
-        }
-        catch (Exception ex)
-        {
-            ShowMessage("Could not open folder", ex.Message, InfoBarSeverity.Error);
+            await Task.Delay(100);
         }
     }
 
-    private void RunOnUIThread(Action action)
+    [RelayCommand(CanExecute = nameof(IsIdleAndConnected))]
+    private Task StartAsync() => RunBackupAsync(null, automatic: false);
+
+    [RelayCommand(CanExecute = nameof(IsBusy))]
+    private void Pause()
     {
-        if (_dispatcherQueue != null && !_dispatcherQueue.HasThreadAccess)
+        if (IsPaused)
         {
-            _dispatcherQueue.TryEnqueue(() => action());
+            _engine.Resume();
         }
         else
         {
+            _engine.Pause();
+        }
+
+        IsPaused = !IsPaused;
+    }
+
+    [RelayCommand(CanExecute = nameof(IsBusy))]
+    private void Cancel()
+    {
+        IsStopping = true;
+        _engine.Cancel();
+    }
+
+    [RelayCommand]
+    private void OpenDestination()
+    {
+        if (!FileDialogs.Open(DestinationPath))
+        {
+            ShowMessage("The folder does not exist yet", "It is created by the first backup. If it is on an external drive, connect the drive.", InfoBarSeverity.Informational);
+        }
+    }
+
+    [RelayCommand]
+    private static void OpenLogs() => FileDialogs.Open(AppPaths.LogDirectory);
+
+    private async Task RunBackupAsync(IReadOnlyList<ScannedFile>? selection, bool automatic)
+    {
+        if (Device is not { } device || IsBusy || _engine.IsRunning)
+        {
+            return;
+        }
+
+        IsBusy = true;
+        IsScanning = selection == null;
+        IsPaused = false;
+        IsStopping = false;
+        IsMessageOpen = false;
+        ProgressPercent = 0;
+        FilesText = "Starting";
+        BytesText = SpeedText = TimeLeftText = CurrentFile = string.Empty;
+
+        var settings = _settings.Resolve(device.Udid);
+        using var awake = _settings.Preferences.KeepAwake ? new KeepAwakeRequest("iBackup is copying photos and videos.") : null;
+        try
+        {
+            var session = await Task.Run(() => _engine.StartBackupAsync(device, settings, selection));
+            if (session.FailedFiles == 0 && selection == null)
+            {
+                await _scheduler.MarkRunAsync(DateTime.Now);
+            }
+
+            Announce(session, device.Name);
+        }
+        catch (OperationCanceledException)
+        {
+            ShowMessage("Backup cancelled", "Files copied so far are kept. The next backup continues with the rest.", InfoBarSeverity.Informational);
+        }
+        catch (Exception ex)
+        {
+            string title = ex switch
+            {
+                InsufficientSpaceException => "Not enough space",
+                DeviceMediaAccessException => "The device is not available",
+                DirectoryNotFoundException or IOException or UnauthorizedAccessException => "The backup folder cannot be used",
+                _ => "The backup could not finish"
+            };
+            ShowMessage(title, ex.Message, InfoBarSeverity.Error);
+            _notifier.Problem(title, ex.Message);
+            if (automatic)
+            {
+                _logger.LogWarning("An automatic backup stopped: {Reason}", ex.Message);
+            }
+        }
+        finally
+        {
+            IsBusy = false;
+            IsScanning = false;
+            IsPaused = false;
+            IsStopping = false;
+            OnPropertyChanged(nameof(DestinationNote));
+            await RefreshStatsAsync();
+        }
+    }
+
+    private void Announce(BackupSession session, string deviceName)
+    {
+        if (session.FailedFiles > 0)
+        {
+            string text = $"{Format.Files(session.FailedFiles)} could not be copied. {Format.Files(session.NewFiles)} copied.";
+            ShowMessage("Some files were not copied", text, InfoBarSeverity.Warning, session.Id);
+            _notifier.Problem("Some files were not copied", text);
+        }
+        else if (session.NewFiles == 0)
+        {
+            ShowMessage("Everything is backed up", $"All {Format.Files(session.SkippedFiles)} were already on your PC.", InfoBarSeverity.Success);
+            _notifier.Completed("Everything is backed up", $"Nothing new on {deviceName}.");
+        }
+        else
+        {
+            string text = $"{Format.Files(session.NewFiles)} copied ({Format.Size(session.TotalBytes)}). {session.SkippedFiles:N0} already on your PC.";
+            ShowMessage("Backup complete", text, InfoBarSeverity.Success, session.Id);
+            _notifier.Completed("Backup complete", text);
+        }
+    }
+
+    /// <summary>
+    /// Starts a backup that nobody clicked for. An iPhone is often still locked when it is plugged in, so this waits for it.
+    /// </summary>
+    private async Task RunAutomaticAsync(string reason)
+    {
+        if (Device is not { } device || IsBusy || _isWaitingForUnlock)
+        {
+            return;
+        }
+
+        _isWaitingForUnlock = true;
+        try
+        {
+            for (int attempt = 0; attempt < UnlockChecks; attempt++)
+            {
+                if (await _scanner.IsAccessibleAsync(device))
+                {
+                    if (Device?.Udid == device.Udid && !IsBusy)
+                    {
+                        _notifier.Started("Backup started", $"{reason} {device.Name}");
+                        await RunBackupAsync(null, automatic: true);
+                    }
+
+                    return;
+                }
+
+                if (attempt == 0)
+                {
+                    ShowMessage("Unlock your device", "The backup starts by itself once the device is unlocked and trusts this PC.", InfoBarSeverity.Informational);
+                    _notifier.Problem("Unlock your device", $"Unlock {device.Name} to start its backup.");
+                }
+
+                await Task.Delay(UnlockCheckInterval);
+                if (Device?.Udid != device.Udid || IsBusy)
+                {
+                    return;
+                }
+            }
+        }
+        finally
+        {
+            _isWaitingForUnlock = false;
+        }
+    }
+
+    private void OnConnected(DeviceInfo device)
+    {
+        if (Devices.All(known => known.Udid != device.Udid))
+        {
+            Devices.Add(device);
+            OnPropertyChanged(nameof(HasSeveralDevices));
+        }
+
+        if (_settings.GetDevice(device.Udid).Name != device.Name)
+        {
+            _ = _settings.UpdateDeviceAsync(device.Udid, profile => profile.Name = device.Name);
+        }
+
+        if (IsBusy)
+        {
+            return;
+        }
+
+        Device = Devices.First(known => known.Udid == device.Udid);
+        IsMessageOpen = false;
+        _attemptedSlot = null;
+        if (AutoBackup)
+        {
+            _ = RunAutomaticAsync("Connected:");
+        }
+        else
+        {
+            _scheduler.CheckNow();
+        }
+    }
+
+    private void OnDisconnected(string udid)
+    {
+        if (Devices.FirstOrDefault(known => known.Udid == udid) is not { } device)
+        {
+            return;
+        }
+
+        bool wasCurrent = Device?.Udid == udid;
+        Devices.Remove(device);
+        OnPropertyChanged(nameof(HasSeveralDevices));
+        if (wasCurrent)
+        {
+            _engine.Abort(new DeviceMediaAccessException("The device was disconnected. Reconnect it and start again to copy the remaining files."));
+            Device = Devices.FirstOrDefault();
+        }
+    }
+
+    private void OnScheduleDue(DateTime slot)
+    {
+        if (IsBusy || _engine.IsRunning || _attemptedSlot == slot)
+        {
+            return;
+        }
+
+        // Try once per slot and connection. Otherwise a failing backup would restart every 30 seconds.
+        _attemptedSlot = slot;
+        if (IsConnected)
+        {
+            _ = RunAutomaticAsync("Scheduled:");
+        }
+        else
+        {
+            ShowMessage("A scheduled backup is waiting", "Connect your iPhone or iPad and it starts by itself.", InfoBarSeverity.Informational);
+            _notifier.Problem("A scheduled backup is waiting", "Connect your iPhone or iPad to start it.");
+        }
+    }
+
+    private void OnWirelessTransfer(BackupSession session)
+    {
+        _ = RefreshStatsAsync();
+        if (session.FailedFiles > 0)
+        {
+            _notifier.Problem("Some Wi-Fi files were not saved", $"{Format.Files(session.FailedFiles)} from {session.DeviceName}.");
+        }
+        else if (session.TotalFiles > 0)
+        {
+            _notifier.Completed("Wi-Fi backup complete", $"{Format.Files(session.NewFiles)} saved, {session.SkippedFiles:N0} already on your PC.");
+        }
+    }
+
+    private void OnProgress(BackupProgress progress)
+    {
+        if (!IsBusy)
+        {
+            return;
+        }
+
+        IsScanning = progress.IsScanning;
+        if (progress.IsScanning)
+        {
+            FilesText = $"{Format.Files(progress.FilesCompleted)} found";
+            return;
+        }
+
+        ProgressPercent = progress.PercentComplete;
+        FilesText = $"{progress.FilesCompleted:N0} of {Format.Files(progress.TotalFiles)}";
+        BytesText = $"{Format.Size(progress.BytesCompleted)} of {Format.Size(progress.TotalBytes)}";
+        SpeedText = progress.CurrentSpeedBytesPerSecond > 1 ? $"{Format.Size((long)progress.CurrentSpeedBytesPerSecond)}/s" : "Measuring";
+        TimeLeftText = progress.EstimatedSecondsRemaining is { } seconds ? MediaTypeHelper.FormatDuration(TimeSpan.FromSeconds(Math.Min(seconds, 359_999))) : "Measuring";
+        if (progress.CurrentFileName.Length > 0)
+        {
+            CurrentFile = progress.CurrentFileName;
+        }
+    }
+
+    private void RunOnUI(Action action)
+    {
+        if (_dispatcher.HasThreadAccess)
+        {
             action();
+        }
+        else
+        {
+            _dispatcher.TryEnqueue(() => action());
         }
     }
 }

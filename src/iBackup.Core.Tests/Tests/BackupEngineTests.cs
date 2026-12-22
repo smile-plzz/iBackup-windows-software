@@ -300,6 +300,8 @@ public sealed class BackupEngineTests : IAsyncLifetime
 
         public Task<int> GetMediaCountAsync(DeviceInfo device, CancellationToken ct = default) => Task.FromResult(_files.Count);
 
+        public Task<bool> IsAccessibleAsync(DeviceInfo device) => Task.FromResult(true);
+
         public async Task<TransferResult> TransferFileAsync(
             string deviceUdid, string sourcePath, string destinationPath, IProgress<long>? progress = null, CancellationToken ct = default)
         {

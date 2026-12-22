@@ -1,0 +1,67 @@
+<Page
+    x:Class="iBackup.App.Views.SessionPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:h="using:iBackup.App.Helpers"
+    xmlns:core="using:iBackup.Core.Models">
+
+    <ListView ItemsSource="{x:Bind ViewModel.Files, Mode=OneWay}" SelectionMode="None" IsItemClickEnabled="True" ItemClick="File_Click"
+              Padding="{StaticResource PageMargin}" AutomationProperties.Name="Copied files">
+        <ListView.ItemContainerStyle>
+            <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="MaxWidth" Value="880" />
+            </Style>
+        </ListView.ItemContainerStyle>
+        <ListView.Header>
+            <StackPanel MaxWidth="880" Spacing="{StaticResource PageSpacing}" Margin="0,0,0,8">
+                <TextBlock Text="{x:Bind ViewModel.Item.Session.DeviceName, Mode=OneWay}" Style="{StaticResource PageTitleStyle}" />
+                <Border Style="{StaticResource SurfaceCardStyle}">
+                    <StackPanel Spacing="6">
+                        <TextBlock Text="{x:Bind ViewModel.Item.Status, Mode=OneWay}" Style="{StaticResource SubtitleTextBlockStyle}" />
+                        <TextBlock Text="{x:Bind ViewModel.Item.Summary, Mode=OneWay}" TextWrapping="Wrap" />
+                        <TextBlock Text="{x:Bind ViewModel.Item.When, Mode=OneWay}" Style="{StaticResource CaptionStyle}" />
+                        <TextBlock Text="{x:Bind ViewModel.Item.Session.ErrorMessage, Mode=OneWay}" TextWrapping="Wrap" Margin="0,8,0,0"
+                                   Visibility="{x:Bind h:Show.If(ViewModel.HasProblem), Mode=OneWay}" />
+                        <Button Content="Export CSV" Click="Export_Click" Margin="0,10,0,0" />
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource SurfaceCardStyle}" Visibility="{x:Bind h:Show.If(ViewModel.HasFailures), Mode=OneWay}">
+                    <StackPanel Spacing="10">
+                        <TextBlock Text="Files that were not copied" Style="{StaticResource SectionTitleStyle}" />
+                        <ItemsRepeater ItemsSource="{x:Bind ViewModel.Failures, Mode=OneWay}">
+                            <ItemsRepeater.ItemTemplate>
+                                <DataTemplate x:DataType="core:SessionFailure">
+                                    <StackPanel Padding="0,6">
+                                        <TextBlock Text="{x:Bind File.FileName}" TextWrapping="Wrap" />
+                                        <TextBlock Text="{x:Bind Reason}" Style="{StaticResource CaptionStyle}" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ItemsRepeater.ItemTemplate>
+                        </ItemsRepeater>
+                        <StackPanel Orientation="Horizontal" Spacing="12">
+                            <Button Content="Try these files again" Click="Retry_Click" Style="{StaticResource PrimaryActionStyle}"
+                                    IsEnabled="{x:Bind ViewModel.CanRetry, Mode=OneWay}" />
+                            <TextBlock Text="{x:Bind ViewModel.RetryHint, Mode=OneWay}" Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+                <TextBlock Text="{x:Bind ViewModel.FilesTitle, Mode=OneWay}" Style="{StaticResource SectionTitleStyle}"
+                           Visibility="{x:Bind h:Show.If(ViewModel.HasFiles), Mode=OneWay}" />
+            </StackPanel>
+        </ListView.Header>
+        <ListView.ItemTemplate>
+            <DataTemplate x:DataType="core:BackupFileRecord">
+                <Grid ColumnSpacing="12" Padding="0,6" ToolTipService.ToolTip="{x:Bind DestPath}">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock Text="{x:Bind FileName}" TextTrimming="CharacterEllipsis" />
+                    <TextBlock Grid.Column="1" Text="{x:Bind h:Format.Size(FileSize)}" Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
+                </Grid>
+            </DataTemplate>
+        </ListView.ItemTemplate>
+    </ListView>
+</Page>

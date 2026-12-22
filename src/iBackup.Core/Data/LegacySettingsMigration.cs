@@ -33,7 +33,9 @@ internal static class LegacySettingsMigration
             preferences.DestinationPath = global.Destination;
             preferences.AutoBackup = global.AutoBackup;
             preferences.Rules = global.Rules;
-            preferences.CloseAction = global.MinimizeToTray ? CloseAction.MinimizeToTray : CloseAction.Exit;
+
+            // Closing always quit before, whatever this setting said, so ask before hiding for the first time.
+            preferences.CloseAction = global.MinimizeToTray ? CloseAction.Ask : CloseAction.Exit;
             preferences.WirelessPort = global.WirelessPort;
             preferences.Schedule = global.Schedule;
             preferences.Schedule.ActiveSince = DateTime.Now;

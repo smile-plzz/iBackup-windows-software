@@ -318,7 +318,7 @@ public sealed class BackupEngine : IBackupEngine
 
         if (seen == 0)
         {
-            throw new InvalidOperationException("The iPhone photo library is accessible, but no supported photos or videos were found.");
+            throw new InvalidOperationException("iBackup found no supported photos or videos. Unlock the iPhone, open the Photos app once, and try again.");
         }
 
         return included;

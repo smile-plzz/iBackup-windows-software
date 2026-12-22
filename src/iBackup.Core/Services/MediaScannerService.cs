@@ -182,6 +182,39 @@ public sealed class MediaScannerService : IMediaScanner
         return count;
     }
 
+    /// <inheritdoc/>
+    public Task<bool> IsAccessibleAsync(DeviceInfo device)
+    {
+        ArgumentNullException.ThrowIfNull(device);
+        return Task.Run(() =>
+        {
+            try
+            {
+                var mediaDevice = FindDevice(device);
+                if (mediaDevice == null)
+                {
+                    return false;
+                }
+
+                mediaDevice.Connect();
+                try
+                {
+                    // A locked iPhone connects but lists no folders.
+                    return FindDcimDirectories(mediaDevice).Any(root => mediaDevice.GetDirectories(root)?.Length > 0);
+                }
+                finally
+                {
+                    mediaDevice.Disconnect();
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger.LogDebug(ex, "The photo library of {DeviceName} is not accessible yet.", device.Name);
+                return false;
+            }
+        });
+    }
+
     private static MediaType DetermineLiveOrMediaType(
         string baseName,
         string ext,

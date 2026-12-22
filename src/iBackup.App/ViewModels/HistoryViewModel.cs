@@ -1,103 +1,119 @@
-using System;
-using System.Collections.ObjectModel;
-using System.Threading.Tasks;
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
-using Microsoft.UI.Dispatching;
-using iBackup.Core.Interfaces;
-using iBackup.Core.Models;
-
 namespace iBackup.App.ViewModels;
 
+using System.Collections.ObjectModel;
+using CommunityToolkit.Mvvm.ComponentModel;
+using iBackup.App.Helpers;
+using iBackup.Core.Interfaces;
+using iBackup.Core.Models;
+using iBackup.Core.Services;
+
 /// <summary>
-/// ViewModel for the backup history view, managing historical backup session logs,
-/// session statistics, and list refresh actions.
+/// A backup session, ready for display.
 /// </summary>
-public partial class HistoryViewModel : ObservableObject
+/// <param name="Session">The session.</param>
+public sealed record SessionItem(BackupSession Session)
 {
-    private readonly IManifestRepository _manifestRepository;
-    private readonly DispatcherQueue? _dispatcherQueue;
+    /// <summary>Gets when it started and how long it took.</summary>
+    public string When => Session.CompletedAt is { } end && end > Session.StartedAt
+        ? $"{Format.When(Session.StartedAt)}, took {MediaTypeHelper.FormatDuration(end - Session.StartedAt)}"
+        : Format.When(Session.StartedAt);
 
-    [ObservableProperty]
-    private ObservableCollection<BackupSession> _backupSessions = [];
+    /// <summary>Gets the status text.</summary>
+    public string Status => Format.Status(Session.Status);
 
-    [ObservableProperty]
-    private bool _isLoading;
-
-    [ObservableProperty]
-    private bool _hasHistory;
-
-    [ObservableProperty]
-    private BackupSession? _selectedSession;
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="HistoryViewModel"/> class.
-    /// </summary>
-    /// <param name="manifestRepository">The manifest repository providing session history.</param>
-    public HistoryViewModel(IManifestRepository manifestRepository)
+    /// <summary>Gets a one-line summary.</summary>
+    public string Summary
     {
-        _manifestRepository = manifestRepository ?? throw new ArgumentNullException(nameof(manifestRepository));
-        _dispatcherQueue = DispatcherQueue.GetForCurrentThread();
-
-        _ = RefreshAsync();
-    }
-
-    /// <summary>
-    /// Refreshes the backup session history from the database.
-    /// </summary>
-    [RelayCommand]
-    public async Task RefreshAsync()
-    {
-        if (IsLoading)
+        get
         {
-            return;
-        }
-
-        try
-        {
-            IsLoading = true;
-            var history = await _manifestRepository.GetBackupHistoryAsync();
-
-            RunOnUIThread(() =>
-            {
-                BackupSessions.Clear();
-                if (history != null)
-                {
-                    foreach (var session in history)
-                    {
-                        BackupSessions.Add(session);
-                    }
-                }
-
-                HasHistory = BackupSessions.Count > 0;
-            });
-        }
-        catch (Exception)
-        {
-            // Set empty state on error
-            RunOnUIThread(() =>
-            {
-                HasHistory = BackupSessions.Count > 0;
-            });
-        }
-        finally
-        {
-            RunOnUIThread(() =>
-            {
-                IsLoading = false;
-            });
+            string text = $"{Session.NewFiles:N0} copied ({Format.Size(Session.TotalBytes)}), {Session.SkippedFiles:N0} already saved";
+            return Session.FailedFiles > 0 ? $"{text}, {Session.FailedFiles:N0} failed" : text;
         }
     }
 
-    private void RunOnUIThread(Action action)
+    /// <summary>Gets text for screen readers.</summary>
+    public string AccessibleName => $"{Session.DeviceName}, {When}, {Status}, {Summary}";
+}
+
+/// <summary>
+/// History page state.
+/// </summary>
+public sealed partial class HistoryViewModel(IManifestRepository repository) : ObservableObject
+{
+    [ObservableProperty]
+    private bool _isEmpty;
+
+    /// <summary>Gets sessions, newest first.</summary>
+    public ObservableCollection<SessionItem> Sessions { get; } = [];
+
+    /// <summary>Loads recent sessions.</summary>
+    public async Task LoadAsync()
     {
-        if (_dispatcherQueue != null && !_dispatcherQueue.HasThreadAccess)
+        var sessions = await repository.GetBackupHistoryAsync();
+        Sessions.Clear();
+        foreach (var session in sessions)
         {
-            _dispatcherQueue.TryEnqueue(() => action());
+            Sessions.Add(new SessionItem(session));
         }
-        else
-        {
-            action();
-        }
+
+        IsEmpty = Sessions.Count == 0;
     }
+
+    /// <summary>Creates a CSV of every session.</summary>
+    public async Task<string> CreateCsvAsync() => CsvReport.FromSessions(await repository.GetBackupHistoryAsync(limit: int.MaxValue));
+}
+
+/// <summary>
+/// State of the page for one session.
+/// </summary>
+public sealed partial class SessionViewModel(IManifestRepository repository, MainViewModel main) : ObservableObject
+{
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HasProblem))]
+    private SessionItem? _item;
+
+    [ObservableProperty]
+    private IReadOnlyList<SessionFailure> _failures = [];
+
+    [ObservableProperty]
+    private IReadOnlyList<BackupFileRecord> _files = [];
+
+    /// <summary>Gets a value indicating whether the session stopped early.</summary>
+    public bool HasProblem => !string.IsNullOrEmpty(Item?.Session.ErrorMessage);
+
+    /// <summary>Gets a value indicating whether files failed.</summary>
+    public bool HasFailures => Failures.Count > 0;
+
+    /// <summary>Gets a value indicating whether the copied files are known.</summary>
+    public bool HasFiles => Files.Count > 0;
+
+    /// <summary>Gets the heading above copied files.</summary>
+    public string FilesTitle => Files.Count < (Item?.Session.NewFiles ?? 0) ? $"Copied files (first {Files.Count:N0})" : "Copied files";
+
+    /// <summary>Gets a value indicating whether the failed files can be copied now.</summary>
+    public bool CanRetry => HasFailures && main.IsIdleAndConnected && main.Device?.Udid == Item?.Session.DeviceUdid;
+
+    /// <summary>Gets why retrying is not possible.</summary>
+    public string RetryHint => CanRetry || !HasFailures
+        ? string.Empty
+        : Item!.Session.DeviceUdid.StartsWith("wifi:", StringComparison.Ordinal)
+            ? "Send these files again from the phone."
+            : "Connect this device to try these files again.";
+
+    /// <summary>Loads one session.</summary>
+    public async Task LoadAsync(int sessionId)
+    {
+        var sessions = await repository.GetBackupHistoryAsync(limit: int.MaxValue);
+        Failures = await repository.GetFailuresAsync(sessionId);
+        Files = await repository.GetSessionFilesAsync(sessionId);
+        Item = sessions.Find(session => session.Id == sessionId) is { } session ? new SessionItem(session) : null;
+        OnPropertyChanged(string.Empty);
+    }
+
+    /// <summary>Copies the failed files again.</summary>
+    public Task RetryAsync() => main.StartSelectionAsync(Failures.Select(failure => failure.File).ToList());
+
+    /// <summary>Creates a CSV of the files.</summary>
+    public async Task<string> CreateCsvAsync() =>
+        CsvReport.FromSessionFiles(await repository.GetSessionFilesAsync(Item!.Session.Id, int.MaxValue), Failures);
 }

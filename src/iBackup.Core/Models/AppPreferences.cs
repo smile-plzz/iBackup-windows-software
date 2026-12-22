@@ -81,7 +81,7 @@ public sealed class AppPreferences
     public bool NotifyOnProblem { get; set; } = true;
 
     /// <summary>Gets or sets what the close button does.</summary>
-    public CloseAction CloseAction { get; set; } = CloseAction.MinimizeToTray;
+    public CloseAction CloseAction { get; set; } = CloseAction.Ask;
 
     /// <summary>Gets or sets a value indicating whether the PC stays awake while copying.</summary>
     public bool KeepAwake { get; set; } = true;

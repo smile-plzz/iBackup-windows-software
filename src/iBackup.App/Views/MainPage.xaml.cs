@@ -1,74 +1,57 @@
-using System;
-using System.Threading.Tasks;
-using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Controls;
-using Windows.Storage.Pickers;
-using WinRT.Interop;
-using iBackup.App.Helpers;
-using iBackup.App.ViewModels;
-
 namespace iBackup.App.Views;
 
+using iBackup.App.Helpers;
+using iBackup.App.ViewModels;
+using iBackup.Core.Models;
+using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
+
 /// <summary>
-/// Main backup view displaying connected device metrics, destination directory, progress reporting, and backup controls.
+/// Home: the device, the backup folder, and progress.
 /// </summary>
 public sealed partial class MainPage : Page
 {
-    /// <summary>
-    /// Gets the <see cref="MainViewModel"/> instance backing this view.
-    /// </summary>
-    public MainViewModel ViewModel { get; }
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="MainPage"/> class.
-    /// </summary>
+    /// <summary>Initializes a new instance of the <see cref="MainPage"/> class.</summary>
     public MainPage()
     {
-        NavigationCacheMode = Microsoft.UI.Xaml.Navigation.NavigationCacheMode.Required;
-        InitializeComponent();
         ViewModel = App.GetService<MainViewModel>();
-        ViewModel.RequestBrowseFolder += OnRequestBrowseFolder;
+        InitializeComponent();
+
+        // The view model outlives the page, so a page that is gone must stop listening.
+        Unloaded += (_, _) => Bindings.StopTracking();
+        Loaded += (_, _) => Bindings.Update();
     }
 
-    private async void OnRequestBrowseFolder()
-    {
-        await PickDestinationFolderAsync();
-    }
+    /// <summary>Gets the page state.</summary>
+    public MainViewModel ViewModel { get; }
 
-    private async void BrowseDestinationButton_Click(object sender, RoutedEventArgs e)
+    private void Device_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
-        await PickDestinationFolderAsync();
-    }
-
-    /// <summary>
-    /// Opens the WinUI 3 FolderPicker dialog initialized with the parent window HWND.
-    /// </summary>
-    private async Task PickDestinationFolderAsync()
-    {
-        try
+        if (((ComboBox)sender).SelectedItem is DeviceInfo device && device != ViewModel.Device)
         {
-            var folderPicker = new FolderPicker
-            {
-                SuggestedStartLocation = PickerLocationId.ComputerFolder,
-                ViewMode = PickerViewMode.List
-            };
-            folderPicker.FileTypeFilter.Add("*");
-
-            if (App.MainWindow != null)
-            {
-                var hwnd = WindowHelper.GetWindowHandle(App.MainWindow);
-                InitializeWithWindow.Initialize(folderPicker, hwnd);
-            }
-
-            var selectedFolder = await folderPicker.PickSingleFolderAsync();
-            if (selectedFolder != null)
-            {
-                ViewModel.DestinationPath = selectedFolder.Path;
-            }
+            ViewModel.Device = device;
         }
-        catch (Exception ex)
+    }
+
+    private async void ChangeFolder_Click(object sender, RoutedEventArgs e)
+    {
+        if (await FileDialogs.PickFolderAsync() is { } path)
         {
-            System.Diagnostics.Debug.WriteLine($"Error picking folder: {ex}");
+            await ViewModel.SetDestinationAsync(path);
+        }
+    }
+
+    private void Preview_Click(object sender, RoutedEventArgs e) => App.MainWindow?.Open(typeof(PreviewPage));
+
+    private void Wireless_Click(object sender, RoutedEventArgs e) => App.MainWindow?.NavigateTo("wireless");
+
+    private void Schedule_Click(object sender, RoutedEventArgs e) => App.MainWindow?.NavigateTo("settings", "schedule");
+
+    private void SeeDetails_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.MessageSessionId is { } id)
+        {
+            App.MainWindow?.Open(typeof(SessionPage), id);
         }
     }
 }

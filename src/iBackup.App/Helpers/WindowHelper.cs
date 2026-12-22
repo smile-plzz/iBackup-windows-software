@@ -48,6 +48,12 @@ public static class WindowHelper
     private static extern bool ShowWindow(nint hWnd, int nCmdShow);
 
     [DllImport("user32.dll")]
+    private static extern bool IsIconic(nint hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(nint hWnd);
+
+    [DllImport("user32.dll")]
     private static extern bool SetForegroundWindow(nint hWnd);
 
     private static int _minWidth = 600;
@@ -102,7 +108,15 @@ public static class WindowHelper
     public static void SetWindowSize(Window window, int width, int height)
     {
         var appWindow = GetAppWindow(window);
-        appWindow.Resize(new SizeInt32(Math.Max(width, _minWidth), Math.Max(height, _minHeight)));
+        double scale = GetScale(GetWindowHandle(window));
+        var area = DisplayArea.GetFromWindowId(appWindow.Id, DisplayAreaFallback.Nearest).WorkArea;
+        int scaledWidth = Math.Min((int)(Math.Max(width, _minWidth) * scale), area.Width);
+        int scaledHeight = Math.Min((int)(Math.Max(height, _minHeight) * scale), area.Height);
+        appWindow.MoveAndResize(new RectInt32(
+            area.X + ((area.Width - scaledWidth) / 2),
+            area.Y + ((area.Height - scaledHeight) / 2),
+            scaledWidth,
+            scaledHeight));
     }
 
     /// <summary>
@@ -112,18 +126,26 @@ public static class WindowHelper
     public static void ShowWindow(Window window)
     {
         var hwnd = GetWindowHandle(window);
-        ShowWindow(hwnd, SwRestore);
+        GetAppWindow(window).Show();
+        if (IsIconic(hwnd))
+        {
+            ShowWindow(hwnd, SwRestore);
+        }
+
         SetForegroundWindow(hwnd);
         window.Activate();
     }
+
+    private static double GetScale(nint hwnd) => GetDpiForWindow(hwnd) is > 0 and var dpi ? dpi / 96.0 : 1.0;
 
     private static nint SubclassWindowProc(nint hWnd, uint uMsg, nint wParam, nint lParam, nuint uIdSubclass, nint dwRefData)
     {
         if (uMsg == WmGetMinMaxInfo)
         {
             var minMaxInfo = Marshal.PtrToStructure<MINMAXINFO>(lParam);
-            minMaxInfo.ptMinTrackSize.X = _minWidth;
-            minMaxInfo.ptMinTrackSize.Y = _minHeight;
+            double scale = GetScale(hWnd);
+            minMaxInfo.ptMinTrackSize.X = (int)(_minWidth * scale);
+            minMaxInfo.ptMinTrackSize.Y = (int)(_minHeight * scale);
             Marshal.StructureToPtr(minMaxInfo, lParam, true);
             return 0;
         }
