@@ -7,6 +7,16 @@
 | **Date** | October 13, 2026 |
 | **Based on** | [PRD v1.0](./PRD.md) |
 
+> **Status in 0.3.0.** This is the original blueprint. Where it differs from the code, the code is right. The main differences:
+>
+> - **Settings** live in the `app_state` table as app-wide preferences plus per-device overrides. The `device_settings` table is only read once, when migrating.
+> - **Schema version** is stored in `user_version` (now 3). The database is copied before a migration. `session_failures` holds failed files.
+> - **Wi-Fi backup** is a Kestrel server on the local network, with a QR code that carries a random key, a PIN with lockout, and duplicate checks by content.
+> - **USB disconnect** ends the backup with a clear message. The next backup continues with the remaining files. There is no `libimobiledevice` fallback.
+> - **Disk space** is checked for the whole backup before copying starts.
+> - **Notifications** come from the notification area icon.
+> - **Deployment** is a portable zip. There is no installer or automatic update.
+
 ---
 
 ## 1. Architecture Overview

@@ -41,10 +41,12 @@ jobs:
             'artifacts/win-x64/iBackup.pri',
             'artifacts/win-x64/App.xbf',
             'artifacts/win-x64/MainWindow.xbf',
-            'artifacts/win-x64/Views/MainPage.xbf',
-            'artifacts/win-x64/Views/HistoryPage.xbf',
-            'artifacts/win-x64/Views/SettingsPage.xbf'
+            'artifacts/win-x64/Themes/Controls.xbf',
+            'artifacts/win-x64/Assets/iBackup.ico'
           )
+          # Every page and dialog in the source must have its compiled counterpart.
+          $required += Get-ChildItem src/iBackup.App/Views -Filter *.xaml |
+            ForEach-Object { "artifacts/win-x64/Views/$($_.BaseName).xbf" }
           $missing = $required | Where-Object { -not (Test-Path -LiteralPath $_) }
           if ($missing) {
             throw "Published app is missing required WinUI resources: $($missing -join ', ')"
@@ -59,10 +61,23 @@ jobs:
           name: iBackup-win-x64
           path: artifacts/iBackup-win-x64.zip
 
+      - name: Find release notes
+        id: notes
+        if: startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.TrimStart('v')
+          $project = ([xml](Get-Content src/iBackup.App/iBackup.App.csproj)).Project.PropertyGroup.Version
+          if ($project -ne $version) { throw "The tag is $version, but the app reports $project." }
+          $path = "docs/RELEASE-$version.md"
+          if (-not (Test-Path $path)) { throw "Release notes are missing: $path" }
+          "path=$path" >> $env:GITHUB_OUTPUT
+
       - name: Publish GitHub release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
-          generate_release_notes: true
+          name: iBackup ${{ github.ref_name }}
+          body_path: ${{ steps.notes.outputs.path }}
           prerelease: true
           files: artifacts/iBackup-win-x64.zip
