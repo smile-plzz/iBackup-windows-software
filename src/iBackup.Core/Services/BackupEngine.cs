@@ -138,14 +138,14 @@ public sealed class BackupEngine : IBackupEngine
             _logger.LogInformation("Starting backup for {DeviceName}.", device.Name);
             await _manifestRepository.CleanupPartialRecordsAsync(device.Udid);
             session = await _manifestRepository.CreateSessionAsync(device.Udid, device.Name);
-            Directory.CreateDirectory(settings.DestinationPath);
+            BackupFolder.Prepare(settings.DestinationPath);
 
             var candidates = selection ?? await ScanAsync(device, settings.Rules, token);
             await CopyAsync(device, settings, candidates, session, token);
 
             session.Status = session.FailedFiles == 0
                 ? BackupStatus.Complete
-                : session.NewFiles > 0 ? BackupStatus.Partial : BackupStatus.Failed;
+                : session.NewFiles + session.SkippedFiles > 0 ? BackupStatus.Partial : BackupStatus.Failed;
             session.CompletedAt = DateTime.UtcNow;
             await _manifestRepository.CompleteSessionAsync(session);
             _logger.LogInformation(

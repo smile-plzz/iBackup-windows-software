@@ -90,7 +90,7 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
                     ?? throw new IOException("This PC is not connected to a network. Connect it to the same Wi-Fi as your iPhone.");
             }
 
-            Directory.CreateDirectory(options.DestinationPath);
+            BackupFolder.Prepare(options.DestinationPath);
             string key = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
             string pin = options.Pin ?? PairingGuard.CreatePin();
             var app = Build(options, key, new PairingGuard(pin));

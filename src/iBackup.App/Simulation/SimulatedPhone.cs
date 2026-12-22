@@ -12,7 +12,7 @@ using iBackup.Core.Services;
 /// <summary>
 /// A pretend iPhone for development. Set IBACKUP_SIMULATE=1 in a debug build, and IBACKUP_DATA_DIR to a test folder.
 /// </summary>
-public sealed class SimulatedPhone : IDeviceMonitor, IMediaScanner, IFileTransferService
+public sealed class SimulatedPhone(ISettingsStore settings) : IDeviceMonitor, IMediaScanner, IFileTransferService
 {
     private const int FileCount = 90;
     private const string FailsOnce = "IMG_0013.JPG";
@@ -33,6 +33,13 @@ public sealed class SimulatedPhone : IDeviceMonitor, IMediaScanner, IFileTransfe
     /// <inheritdoc/>
     public async Task StartMonitoringAsync(CancellationToken ct = default)
     {
+        // A copied database can point at real photo folders, and test files must never land there.
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(AppPaths.DataDirectoryVariable)))
+        {
+            throw new InvalidOperationException($"Set {AppPaths.DataDirectoryVariable} before simulating a phone.");
+        }
+
+        await settings.UpdateDeviceAsync(Phone.Udid, device => device.DestinationPath = Path.Combine(AppPaths.DataDirectory, "Simulated"));
         await Task.Delay(1500, ct);
         _isConnected = true;
         DeviceConnected?.Invoke(this, Phone);
@@ -74,6 +81,11 @@ public sealed class SimulatedPhone : IDeviceMonitor, IMediaScanner, IFileTransfe
         {
             _hasFailed = true;
             return new TransferResult(false, 0, "The device stopped sending this file (simulated).", TimeSpan.Zero);
+        }
+
+        if (!destinationPath.StartsWith(AppPaths.DataDirectory, StringComparison.OrdinalIgnoreCase))
+        {
+            return new TransferResult(false, 0, "Simulated files stay inside the test data folder.", TimeSpan.Zero);
         }
 
         byte[] bytes = _files[sourcePath].Bytes;

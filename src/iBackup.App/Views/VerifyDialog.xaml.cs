@@ -63,15 +63,15 @@ public sealed partial class VerifyDialog : ContentDialog
         int problems = report.Missing.Count + report.Changed.Count + report.Unreadable.Count;
         StatusText.Text = report.Total == 0
             ? "There are no backed up files to check yet."
-            : problems > 0 ? $"{Format.Files(problems)} need attention" : report.Unavailable == 0 ? "All files are in place" : "No problems found in the files that could be checked";
+            : problems > 0 ? $"Needs attention: {Format.Files(problems)}" : report.Unavailable == 0 ? "All files are in place" : "No problems found in the files that could be checked";
 
         var lines = new List<string>();
-        AddLine(lines, report.Verified, "match the fingerprint recorded after copying.");
-        AddLine(lines, report.SizeOnly, "have the right size. They have no fingerprint to compare.");
-        AddLine(lines, report.Missing.Count, "are missing. They may have been moved or deleted.");
-        AddLine(lines, report.Changed.Count, "changed since the backup, for example by editing.");
-        AddLine(lines, report.Unreadable.Count, "could not be read.");
-        AddLine(lines, report.Unavailable, $"were not checked because a drive is not connected ({string.Join(", ", report.UnavailableDrives)}).");
+        AddLine(lines, "Match the fingerprint recorded after copying", report.Verified);
+        AddLine(lines, "Have the right size, with no fingerprint to compare", report.SizeOnly);
+        AddLine(lines, "Missing, perhaps moved or deleted", report.Missing.Count);
+        AddLine(lines, "Changed since the backup, for example by editing", report.Changed.Count);
+        AddLine(lines, "Could not be read", report.Unreadable.Count);
+        AddLine(lines, $"Not checked, because a drive is not connected ({string.Join(", ", report.UnavailableDrives)})", report.Unavailable);
         DetailText.Text = string.Join("\n", lines);
         DetailText.Visibility = lines.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
@@ -90,11 +90,11 @@ public sealed partial class VerifyDialog : ContentDialog
         }
     }
 
-    private static void AddLine(List<string> lines, int count, string text)
+    private static void AddLine(List<string> lines, string text, int count)
     {
         if (count > 0)
         {
-            lines.Add($"{Format.Files(count)} {text}");
+            lines.Add($"{text}: {Format.Files(count)}");
         }
     }
 
