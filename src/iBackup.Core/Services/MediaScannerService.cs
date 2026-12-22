@@ -131,7 +131,8 @@ public sealed class MediaScannerService : IMediaScanner
                     }
 
                     long fileSize = fileInfo != null ? (long)fileInfo.Length : 0L;
-                    DateTime creationDate = fileInfo?.CreationTime ?? DateTime.Now;
+                    // Using the current time here would make the file look new on every run.
+                    DateTime creationDate = fileInfo?.CreationTime ?? fileInfo?.LastWriteTime ?? DateTime.UnixEpoch;
                     DateTime? modificationDate = fileInfo?.LastWriteTime;
 
                     string baseName = Path.GetFileNameWithoutExtension(fileName);

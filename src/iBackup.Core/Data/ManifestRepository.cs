@@ -1,29 +1,31 @@
 namespace iBackup.Core.Data;
 
-using System;
-using System.Collections.Generic;
-using System.Data;
 using System.Globalization;
-using System.Text.Json;
-using System.Threading.Tasks;
+using System.Text;
 using iBackup.Core.Interfaces;
 using iBackup.Core.Models;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging;
 
 /// <summary>
-/// Implements <see cref="IManifestRepository"/> providing persistent SQLite storage
-/// for backup files, sessions, and device configurations using parameterized queries.
+/// SQLite implementation of <see cref="IManifestRepository"/>.
 /// </summary>
 public sealed class ManifestRepository : IManifestRepository
 {
     private const string Iso8601Format = "o";
+    private const string FileColumns =
+        "id, device_udid, source_path, dest_path, file_name, file_size, creation_date, modification_date, " +
+        "sha256_hash, media_type, backup_date, status, source_size, session_id";
+
+    private const string SessionColumns =
+        "id, device_udid, device_name, started_at, completed_at, total_files, new_files, skipped_files, " +
+        "failed_files, total_bytes, status, error_message";
+
     private readonly ILogger<ManifestRepository> _logger;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="ManifestRepository"/> class.
     /// </summary>
-    /// <param name="logger">The logger instance.</param>
     public ManifestRepository(ILogger<ManifestRepository> logger)
     {
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -32,43 +34,31 @@ public sealed class ManifestRepository : IManifestRepository
     /// <inheritdoc/>
     public async Task InitializeAsync()
     {
-        _logger.LogInformation("Initializing manifest database schema.");
+        _logger.LogInformation("Initializing manifest database.");
         await ManifestDatabase.CreateDatabaseAsync();
     }
 
     /// <inheritdoc/>
-    public async Task<bool> IsFileBackedUpAsync(
-        string deviceUdid,
-        string fileName,
-        long fileSize,
-        DateTime creationDate)
+    public async Task<bool> IsFileBackedUpAsync(string deviceUdid, ScannedFile file)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(deviceUdid);
-        ArgumentException.ThrowIfNullOrWhiteSpace(fileName);
+        ArgumentNullException.ThrowIfNull(file);
 
-        const string sql = """
-            SELECT COUNT(1)
-            FROM backed_up_files
-            WHERE device_udid = @device_udid
-              AND file_name = @file_name
-              AND file_size = @file_size
-              AND creation_date = @creation_date
-              AND LOWER(status) = 'complete';
-            """;
+        // Without a date from the device, the path is the only stable identity left.
+        string identity = file.HasKnownDate
+            ? "AND creation_date = @creation_date AND (file_size = @file_size OR source_size = @file_size)"
+            : "AND source_path = @source_path";
 
-        using var connection = ManifestDatabase.GetConnection();
-        await connection.OpenAsync();
-
-        using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        command.Parameters.AddWithValue("@device_udid", deviceUdid);
-        command.Parameters.AddWithValue("@file_name", fileName);
-        command.Parameters.AddWithValue("@file_size", fileSize);
-        command.Parameters.AddWithValue("@creation_date", creationDate.ToString(Iso8601Format));
-
-        var result = await command.ExecuteScalarAsync();
-        long count = result is long val ? val : Convert.ToInt64(result, CultureInfo.InvariantCulture);
-        return count > 0;
+        return await ScalarAsync(
+            $"""
+            SELECT COUNT(1) FROM backed_up_files
+            WHERE device_udid = @device_udid AND file_name = @file_name AND LOWER(status) = 'complete' {identity};
+            """,
+            ("@device_udid", deviceUdid),
+            ("@file_name", file.FileName),
+            ("@file_size", file.FileSize),
+            ("@creation_date", Format(file.CreationDate)),
+            ("@source_path", file.SourcePath)) > 0;
     }
 
     /// <inheritdoc/>
@@ -76,15 +66,14 @@ public sealed class ManifestRepository : IManifestRepository
     {
         ArgumentNullException.ThrowIfNull(record);
 
-        const string sql = """
+        record.Id = (int)await ScalarAsync(
+            """
             INSERT INTO backed_up_files (
-                device_udid, source_path, dest_path, file_name, file_size,
-                creation_date, modification_date, sha256_hash, media_type,
-                backup_date, status
+                device_udid, source_path, dest_path, file_name, file_size, creation_date, modification_date,
+                sha256_hash, media_type, backup_date, status, source_size, session_id
             ) VALUES (
-                @device_udid, @source_path, @dest_path, @file_name, @file_size,
-                @creation_date, @modification_date, @sha256_hash, @media_type,
-                @backup_date, @status
+                @device_udid, @source_path, @dest_path, @file_name, @file_size, @creation_date, @modification_date,
+                @sha256_hash, @media_type, @backup_date, @status, @source_size, @session_id
             )
             ON CONFLICT(device_udid, source_path) DO UPDATE SET
                 dest_path = excluded.dest_path,
@@ -95,444 +84,368 @@ public sealed class ManifestRepository : IManifestRepository
                 sha256_hash = excluded.sha256_hash,
                 media_type = excluded.media_type,
                 backup_date = excluded.backup_date,
-                status = excluded.status;
-
-            SELECT last_insert_rowid();
-            """;
-
-        using var connection = ManifestDatabase.GetConnection();
-        await connection.OpenAsync();
-
-        using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        command.Parameters.AddWithValue("@device_udid", record.DeviceUdid);
-        command.Parameters.AddWithValue("@source_path", record.SourcePath);
-        command.Parameters.AddWithValue("@dest_path", record.DestPath);
-        command.Parameters.AddWithValue("@file_name", record.FileName);
-        command.Parameters.AddWithValue("@file_size", record.FileSize);
-        command.Parameters.AddWithValue("@creation_date", record.CreationDate.ToString(Iso8601Format));
-        command.Parameters.AddWithValue("@modification_date", record.ModificationDate.HasValue
-            ? record.ModificationDate.Value.ToString(Iso8601Format)
-            : (object)DBNull.Value);
-        command.Parameters.AddWithValue("@sha256_hash", record.Sha256Hash as object ?? DBNull.Value);
-        command.Parameters.AddWithValue("@media_type", record.MediaType.ToString());
-        command.Parameters.AddWithValue("@backup_date", record.BackupDate.ToString(Iso8601Format));
-        command.Parameters.AddWithValue("@status", record.Status.ToString());
-
-        var rowId = await command.ExecuteScalarAsync();
-        if (rowId != null && rowId != DBNull.Value)
-        {
-            record.Id = Convert.ToInt32(rowId, CultureInfo.InvariantCulture);
-        }
+                status = excluded.status,
+                source_size = excluded.source_size,
+                session_id = excluded.session_id
+            RETURNING id;
+            """,
+            ("@device_udid", record.DeviceUdid),
+            ("@source_path", record.SourcePath),
+            ("@dest_path", record.DestPath),
+            ("@file_name", record.FileName),
+            ("@file_size", record.FileSize),
+            ("@creation_date", Format(record.CreationDate)),
+            ("@modification_date", record.ModificationDate is { } modified ? Format(modified) : null),
+            ("@sha256_hash", record.Sha256Hash),
+            ("@media_type", record.MediaType.ToString()),
+            ("@backup_date", Format(record.BackupDate)),
+            ("@status", record.Status.ToString()),
+            ("@source_size", record.SourceSize),
+            ("@session_id", record.SessionId));
     }
 
     /// <inheritdoc/>
-    public async Task UpdateRecordStatusAsync(int recordId, BackupStatus status)
-    {
-        const string sql = "UPDATE backed_up_files SET status = @status WHERE id = @id;";
-
-        using var connection = ManifestDatabase.GetConnection();
-        await connection.OpenAsync();
-
-        using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        command.Parameters.AddWithValue("@id", recordId);
-        command.Parameters.AddWithValue("@status", status.ToString());
-
-        await command.ExecuteNonQueryAsync();
-    }
+    public Task UpdateRecordStatusAsync(int recordId, BackupStatus status) => ExecuteAsync(
+        "UPDATE backed_up_files SET status = @status WHERE id = @id;",
+        ("@id", recordId),
+        ("@status", status.ToString()));
 
     /// <inheritdoc/>
-    public async Task<List<BackupSession>> GetBackupHistoryAsync(string? deviceUdid = null, int limit = 50)
-    {
-        string sql = string.IsNullOrWhiteSpace(deviceUdid)
-            ? """
-              SELECT id, device_udid, device_name, started_at, completed_at,
-                     total_files, new_files, skipped_files, failed_files,
-                     total_bytes, status
-              FROM backup_sessions
-              ORDER BY id DESC
-              LIMIT @limit;
-              """
-            : """
-              SELECT id, device_udid, device_name, started_at, completed_at,
-                     total_files, new_files, skipped_files, failed_files,
-                     total_bytes, status
-              FROM backup_sessions
-              WHERE device_udid = @device_udid
-              ORDER BY id DESC
-              LIMIT @limit;
-              """;
-
-        var sessions = new List<BackupSession>();
-
-        using var connection = ManifestDatabase.GetConnection();
-        await connection.OpenAsync();
-
-        using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        command.Parameters.AddWithValue("@limit", limit);
-        if (!string.IsNullOrWhiteSpace(deviceUdid))
-        {
-            command.Parameters.AddWithValue("@device_udid", deviceUdid);
-        }
-
-        using var reader = await command.ExecuteReaderAsync();
-        while (await reader.ReadAsync())
-        {
-            sessions.Add(ParseBackupSession(reader));
-        }
-
-        return sessions;
-    }
-
-    /// <inheritdoc/>
-    public async Task<BackupStats> GetStatsAsync(string deviceUdid)
+    public async Task CleanupPartialRecordsAsync(string deviceUdid)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(deviceUdid);
-
-        const string fileStatsSql = """
-            SELECT COUNT(1) AS total_files, COALESCE(SUM(file_size), 0) AS total_bytes
-            FROM backed_up_files
-            WHERE device_udid = @device_udid AND LOWER(status) = 'complete';
-            """;
-
-        const string sessionStatsSql = """
-            SELECT MAX(completed_at) AS last_backup, COUNT(1) AS total_sessions
-            FROM backup_sessions
-            WHERE device_udid = @device_udid;
-            """;
-
-        using var connection = ManifestDatabase.GetConnection();
-        await connection.OpenAsync();
-
-        int totalFiles = 0;
-        long totalBytes = 0;
-        DateTime? lastBackupDate = null;
-        int totalSessions = 0;
-
-        using (var command = connection.CreateCommand())
-        {
-            command.CommandText = fileStatsSql;
-            command.Parameters.AddWithValue("@device_udid", deviceUdid);
-
-            using var reader = await command.ExecuteReaderAsync();
-            if (await reader.ReadAsync())
-            {
-                totalFiles = reader.GetInt32(0);
-                totalBytes = reader.GetInt64(1);
-            }
-        }
-
-        using (var command = connection.CreateCommand())
-        {
-            command.CommandText = sessionStatsSql;
-            command.Parameters.AddWithValue("@device_udid", deviceUdid);
-
-            using var reader = await command.ExecuteReaderAsync();
-            if (await reader.ReadAsync())
-            {
-                if (!reader.IsDBNull(0))
-                {
-                    string dateStr = reader.GetString(0);
-                    if (DateTime.TryParse(dateStr, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsedDate))
-                    {
-                        lastBackupDate = parsedDate;
-                    }
-                }
-
-                totalSessions = reader.GetInt32(1);
-            }
-        }
-
-        return new BackupStats(totalFiles, totalBytes, lastBackupDate, totalSessions);
+        int rows = await ExecuteAsync(
+            "DELETE FROM backed_up_files WHERE device_udid = @device_udid AND LOWER(status) != 'complete';",
+            ("@device_udid", deviceUdid));
+        _logger.LogInformation("Cleaned up {Count} non-complete records for device {DeviceUdid}.", rows, deviceUdid);
     }
+
+    /// <inheritdoc/>
+    public Task<List<BackupFileRecord>> FindByNameAndSizeAsync(string fileName, long fileSize) => QueryAsync(
+        $"SELECT {FileColumns} FROM backed_up_files WHERE file_name = @name AND file_size = @size AND LOWER(status) = 'complete' LIMIT 20;",
+        ParseFile,
+        ("@name", fileName),
+        ("@size", fileSize));
+
+    /// <inheritdoc/>
+    public async Task<BackupFileRecord?> FindByHashAsync(string sha256Hash)
+    {
+        var matches = await QueryAsync(
+            $"SELECT {FileColumns} FROM backed_up_files WHERE sha256_hash = @hash AND LOWER(status) = 'complete' LIMIT 20;",
+            ParseFile,
+            ("@hash", sha256Hash));
+        return matches.Find(match => File.Exists(match.DestPath));
+    }
+
+    /// <inheritdoc/>
+    public Task<List<BackupFileRecord>> GetFilesAsync(LibraryQuery query, int offset, int limit)
+    {
+        var (where, parameters) = BuildFilter(query);
+        string direction = query.OldestFirst ? "ASC" : "DESC";
+        return QueryAsync(
+            $"SELECT {FileColumns} FROM backed_up_files {where} ORDER BY creation_date {direction}, id {direction} LIMIT @limit OFFSET @offset;",
+            ParseFile,
+            [.. parameters, ("@limit", limit), ("@offset", offset)]);
+    }
+
+    /// <inheritdoc/>
+    public async Task<LibrarySummary> GetLibrarySummaryAsync(LibraryQuery query)
+    {
+        var (where, parameters) = BuildFilter(query);
+        var rows = await QueryAsync(
+            $"SELECT COUNT(1), COALESCE(SUM(file_size), 0) FROM backed_up_files {where};",
+            reader => new LibrarySummary(reader.GetInt32(0), reader.GetInt64(1)),
+            parameters);
+        return rows[0];
+    }
+
+    /// <inheritdoc/>
+    public Task<List<KnownDevice>> GetKnownDevicesAsync() => QueryAsync(
+        """
+        SELECT f.device_udid,
+               COALESCE((SELECT s.device_name FROM backup_sessions s WHERE s.device_udid = f.device_udid ORDER BY s.id DESC LIMIT 1), '')
+        FROM (SELECT DISTINCT device_udid FROM backed_up_files) f;
+        """,
+        reader =>
+        {
+            string udid = reader.GetString(0);
+            string name = reader.GetString(1);
+            string fallback = udid.StartsWith("wireless_", StringComparison.Ordinal) ? "Wi-Fi uploads" : "Apple device";
+            return new KnownDevice(udid, string.IsNullOrWhiteSpace(name) ? fallback : name);
+        });
 
     /// <inheritdoc/>
     public async Task<BackupSession> CreateSessionAsync(string deviceUdid, string deviceName)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(deviceUdid);
 
-        DateTime now = DateTime.UtcNow;
-        const string sql = """
-            INSERT INTO backup_sessions (
-                device_udid, device_name, started_at, total_files,
-                new_files, skipped_files, failed_files, total_bytes, status
-            ) VALUES (
-                @device_udid, @device_name, @started_at, 0, 0, 0, 0, 0, @status
-            );
-            SELECT last_insert_rowid();
-            """;
-
-        using var connection = ManifestDatabase.GetConnection();
-        await connection.OpenAsync();
-
-        using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        command.Parameters.AddWithValue("@device_udid", deviceUdid);
-        command.Parameters.AddWithValue("@device_name", deviceName ?? string.Empty);
-        command.Parameters.AddWithValue("@started_at", now.ToString(Iso8601Format));
-        command.Parameters.AddWithValue("@status", BackupStatus.InProgress.ToString());
-
-        var rowId = await command.ExecuteScalarAsync();
-        int id = Convert.ToInt32(rowId, CultureInfo.InvariantCulture);
-
-        return new BackupSession
+        var session = new BackupSession
         {
-            Id = id,
             DeviceUdid = deviceUdid,
             DeviceName = deviceName ?? string.Empty,
-            StartedAt = now,
+            StartedAt = DateTime.UtcNow,
             Status = BackupStatus.InProgress
         };
+        session.Id = (int)await ScalarAsync(
+            """
+            INSERT INTO backup_sessions (device_udid, device_name, started_at, status)
+            VALUES (@device_udid, @device_name, @started_at, @status)
+            RETURNING id;
+            """,
+            ("@device_udid", session.DeviceUdid),
+            ("@device_name", session.DeviceName),
+            ("@started_at", Format(session.StartedAt)),
+            ("@status", session.Status.ToString()));
+        return session;
     }
 
     /// <inheritdoc/>
-    public async Task CompleteSessionAsync(
-        int sessionId,
-        BackupStatus status,
-        int totalFiles,
-        int newFiles,
-        int skippedFiles,
-        int failedFiles,
-        long totalBytes)
+    public Task CompleteSessionAsync(BackupSession session)
     {
-        DateTime now = DateTime.UtcNow;
-        const string sql = """
+        ArgumentNullException.ThrowIfNull(session);
+        session.CompletedAt ??= DateTime.UtcNow;
+        return ExecuteAsync(
+            """
             UPDATE backup_sessions SET
-                status = @status,
-                completed_at = @completed_at,
-                total_files = @total_files,
-                new_files = @new_files,
-                skipped_files = @skipped_files,
-                failed_files = @failed_files,
-                total_bytes = @total_bytes
-            WHERE id = @sessionId;
-            """;
-
-        using var connection = ManifestDatabase.GetConnection();
-        await connection.OpenAsync();
-
-        using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        command.Parameters.AddWithValue("@sessionId", sessionId);
-        command.Parameters.AddWithValue("@status", status.ToString());
-        command.Parameters.AddWithValue("@completed_at", now.ToString(Iso8601Format));
-        command.Parameters.AddWithValue("@total_files", totalFiles);
-        command.Parameters.AddWithValue("@new_files", newFiles);
-        command.Parameters.AddWithValue("@skipped_files", skippedFiles);
-        command.Parameters.AddWithValue("@failed_files", failedFiles);
-        command.Parameters.AddWithValue("@total_bytes", totalBytes);
-
-        await command.ExecuteNonQueryAsync();
+                status = @status, completed_at = @completed_at, total_files = @total_files, new_files = @new_files,
+                skipped_files = @skipped_files, failed_files = @failed_files, total_bytes = @total_bytes,
+                error_message = @error_message
+            WHERE id = @id;
+            """,
+            ("@id", session.Id),
+            ("@status", session.Status.ToString()),
+            ("@completed_at", Format(session.CompletedAt.Value)),
+            ("@total_files", session.TotalFiles),
+            ("@new_files", session.NewFiles),
+            ("@skipped_files", session.SkippedFiles),
+            ("@failed_files", session.FailedFiles),
+            ("@total_bytes", session.TotalBytes),
+            ("@error_message", session.ErrorMessage));
     }
 
     /// <inheritdoc/>
-    public async Task<BackupSettings?> GetDeviceSettingsAsync(string deviceUdid)
+    public Task CloseInterruptedSessionsAsync() => ExecuteAsync(
+        """
+        UPDATE backup_sessions
+        SET status = 'Failed', completed_at = started_at, error_message = 'iBackup closed before this backup finished.'
+        WHERE completed_at IS NULL;
+        """);
+
+    /// <inheritdoc/>
+    public Task<List<BackupSession>> GetBackupHistoryAsync(string? deviceUdid = null, int limit = 200)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(deviceUdid);
-
-        const string sql = """
-            SELECT device_udid, destination_path, auto_backup, organization_mode,
-                   include_photos, include_videos, include_raw, include_screenshots,
-                   verify_integrity, minimize_to_tray,
-                   start_with_windows, enable_wireless, wireless_port, schedule_json
-            FROM device_settings
-            WHERE device_udid = @device_udid;
-            """;
-
-        using var connection = ManifestDatabase.GetConnection();
-        await connection.OpenAsync();
-
-        using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        command.Parameters.AddWithValue("@device_udid", deviceUdid);
-
-        using var reader = await command.ExecuteReaderAsync();
-        if (await reader.ReadAsync())
-        {
-            string udid = reader.GetString(0);
-            string dest = reader.IsDBNull(1) ? string.Empty : reader.GetString(1);
-            bool autoBackup = reader.GetInt32(2) != 0;
-            string orgModeStr = reader.IsDBNull(3) ? "ByYearMonth" : reader.GetString(3);
-            bool incPhotos = reader.GetInt32(4) != 0;
-            bool incVideos = reader.GetInt32(5) != 0;
-            bool incRaw = reader.GetInt32(6) != 0;
-            bool incScreenshots = reader.GetInt32(7) != 0;
-            bool verifyIntegrity = reader.GetInt32(8) != 0;
-            bool minimizeToTray = reader.GetInt32(9) != 0;
-            bool startWithWindows = !reader.IsDBNull(10) && reader.GetInt32(10) != 0;
-            bool enableWireless = reader.IsDBNull(11) || reader.GetInt32(11) != 0;
-            int wirelessPort = reader.IsDBNull(12) ? 52424 : reader.GetInt32(12);
-            string? scheduleJson = reader.IsDBNull(13) ? null : reader.GetString(13);
-
-            if (!Enum.TryParse<FileOrganizationMode>(orgModeStr, ignoreCase: true, out var orgMode))
-            {
-                orgMode = FileOrganizationMode.ByYearMonth;
-            }
-
-            BackupSchedule? schedule = null;
-            if (!string.IsNullOrWhiteSpace(scheduleJson))
-            {
-                try
-                {
-                    schedule = JsonSerializer.Deserialize<BackupSchedule>(scheduleJson);
-                }
-                catch
-                {
-                    schedule = null;
-                }
-            }
-
-            return new BackupSettings
-            {
-                DeviceUdid = udid,
-                DestinationPath = dest,
-                AutoBackup = autoBackup,
-                OrganizationMode = orgMode,
-                IncludePhotos = incPhotos,
-                IncludeVideos = incVideos,
-                IncludeRaw = incRaw,
-                IncludeScreenshots = incScreenshots,
-                VerifyIntegrity = verifyIntegrity,
-                MinimizeToTray = minimizeToTray,
-                StartWithWindows = startWithWindows,
-                EnableWirelessSync = enableWireless,
-                WirelessPort = wirelessPort > 0 ? wirelessPort : 52424,
-                Schedule = schedule ?? new BackupSchedule()
-            };
-        }
-
-        return null;
+        string where = string.IsNullOrWhiteSpace(deviceUdid) ? string.Empty : "WHERE device_udid = @device_udid";
+        return QueryAsync(
+            $"SELECT {SessionColumns} FROM backup_sessions {where} ORDER BY id DESC LIMIT @limit;",
+            ParseSession,
+            ("@device_udid", deviceUdid),
+            ("@limit", limit));
     }
 
     /// <inheritdoc/>
-    public async Task SaveDeviceSettingsAsync(BackupSettings settings)
+    public Task RecordFailureAsync(SessionFailure failure)
     {
-        ArgumentNullException.ThrowIfNull(settings);
-        ArgumentException.ThrowIfNullOrWhiteSpace(settings.DeviceUdid);
-
-        const string sql = """
-            INSERT INTO device_settings (
-                device_udid, device_name, destination_path, auto_backup,
-                organization_mode, include_photos, include_videos, include_raw,
-                include_screenshots, verify_integrity, minimize_to_tray,
-                start_with_windows, enable_wireless, wireless_port, schedule_json,
-                last_seen
+        ArgumentNullException.ThrowIfNull(failure);
+        return ExecuteAsync(
+            """
+            INSERT INTO session_failures (
+                session_id, source_path, file_name, file_size, creation_date, modification_date, media_type, reason
             ) VALUES (
-                @device_udid, @device_name, @destination_path, @auto_backup,
-                @organization_mode, @include_photos, @include_videos, @include_raw,
-                @include_screenshots, @verify_integrity, @minimize_to_tray,
-                @start_with_windows, @enable_wireless, @wireless_port, @schedule_json,
-                @last_seen
-            )
-            ON CONFLICT(device_udid) DO UPDATE SET
-                destination_path = excluded.destination_path,
-                auto_backup = excluded.auto_backup,
-                organization_mode = excluded.organization_mode,
-                include_photos = excluded.include_photos,
-                include_videos = excluded.include_videos,
-                include_raw = excluded.include_raw,
-                include_screenshots = excluded.include_screenshots,
-                verify_integrity = excluded.verify_integrity,
-                minimize_to_tray = excluded.minimize_to_tray,
-                start_with_windows = excluded.start_with_windows,
-                enable_wireless = excluded.enable_wireless,
-                wireless_port = excluded.wireless_port,
-                schedule_json = excluded.schedule_json,
-                last_seen = excluded.last_seen;
-            """;
-
-        using var connection = ManifestDatabase.GetConnection();
-        await connection.OpenAsync();
-
-        string scheduleJson = JsonSerializer.Serialize(settings.Schedule ?? new BackupSchedule());
-
-        using var command = connection.CreateCommand();
-        command.CommandText = sql;
-        command.Parameters.AddWithValue("@device_udid", settings.DeviceUdid);
-        command.Parameters.AddWithValue("@device_name", settings.DeviceUdid);
-        command.Parameters.AddWithValue("@destination_path", settings.DestinationPath ?? string.Empty);
-        command.Parameters.AddWithValue("@auto_backup", settings.AutoBackup ? 1 : 0);
-        command.Parameters.AddWithValue("@organization_mode", settings.OrganizationMode.ToString());
-        command.Parameters.AddWithValue("@include_photos", settings.IncludePhotos ? 1 : 0);
-        command.Parameters.AddWithValue("@include_videos", settings.IncludeVideos ? 1 : 0);
-        command.Parameters.AddWithValue("@include_raw", settings.IncludeRaw ? 1 : 0);
-        command.Parameters.AddWithValue("@include_screenshots", settings.IncludeScreenshots ? 1 : 0);
-        command.Parameters.AddWithValue("@verify_integrity", settings.VerifyIntegrity ? 1 : 0);
-        command.Parameters.AddWithValue("@minimize_to_tray", settings.MinimizeToTray ? 1 : 0);
-        command.Parameters.AddWithValue("@start_with_windows", settings.StartWithWindows ? 1 : 0);
-        command.Parameters.AddWithValue("@enable_wireless", settings.EnableWirelessSync ? 1 : 0);
-        command.Parameters.AddWithValue("@wireless_port", settings.WirelessPort);
-        command.Parameters.AddWithValue("@schedule_json", scheduleJson);
-        command.Parameters.AddWithValue("@last_seen", DateTime.UtcNow.ToString(Iso8601Format));
-
-        await command.ExecuteNonQueryAsync();
+                @session_id, @source_path, @file_name, @file_size, @creation_date, @modification_date, @media_type, @reason
+            );
+            """,
+            ("@session_id", failure.SessionId),
+            ("@source_path", failure.File.SourcePath),
+            ("@file_name", failure.File.FileName),
+            ("@file_size", failure.File.FileSize),
+            ("@creation_date", Format(failure.File.CreationDate)),
+            ("@modification_date", failure.File.ModificationDate is { } modified ? Format(modified) : null),
+            ("@media_type", failure.File.MediaType.ToString()),
+            ("@reason", failure.Reason));
     }
 
     /// <inheritdoc/>
-    public async Task CleanupPartialRecordsAsync(string deviceUdid)
+    public Task<List<SessionFailure>> GetFailuresAsync(int sessionId) => QueryAsync(
+        """
+        SELECT source_path, file_name, file_size, creation_date, modification_date, media_type, reason
+        FROM session_failures WHERE session_id = @session_id ORDER BY id;
+        """,
+        reader => new SessionFailure(
+            sessionId,
+            new ScannedFile(
+                reader.GetString(0),
+                reader.GetString(1),
+                reader.GetInt64(2),
+                ParseDate(reader.GetString(3)),
+                reader.IsDBNull(4) ? null : ParseDate(reader.GetString(4)),
+                ParseEnum(reader.GetString(5), MediaType.Photo)),
+            reader.GetString(6)),
+        ("@session_id", sessionId));
+
+    /// <inheritdoc/>
+    public Task<List<BackupFileRecord>> GetSessionFilesAsync(int sessionId, int limit = 500) => QueryAsync(
+        $"SELECT {FileColumns} FROM backed_up_files WHERE session_id = @session_id ORDER BY id LIMIT @limit;",
+        ParseFile,
+        ("@session_id", sessionId),
+        ("@limit", limit));
+
+    /// <inheritdoc/>
+    public async Task<BackupStats> GetStatsAsync(string? deviceUdid = null)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(deviceUdid);
+        var files = await GetLibrarySummaryAsync(new LibraryQuery { DeviceUdid = deviceUdid });
+        string filter = string.IsNullOrWhiteSpace(deviceUdid) ? string.Empty : "AND device_udid = @device_udid";
+        var sessions = await QueryAsync(
+            $"""
+            SELECT MAX(completed_at), COUNT(1) FROM backup_sessions
+            WHERE LOWER(status) IN ('complete', 'partial') {filter};
+            """,
+            reader => (Last: reader.IsDBNull(0) ? (DateTime?)null : ParseDate(reader.GetString(0)), Count: reader.GetInt32(1)),
+            ("@device_udid", deviceUdid));
+        return new BackupStats(files.Files, files.Bytes, sessions[0].Last, sessions[0].Count);
+    }
 
-        const string sql = """
-            DELETE FROM backed_up_files
-            WHERE device_udid = @device_udid AND LOWER(status) != 'complete';
-            """;
+    /// <inheritdoc/>
+    public async Task<Dictionary<string, string>> GetStateAsync(string keyPrefix)
+    {
+        var rows = await QueryAsync(
+            "SELECT key, value FROM app_state WHERE substr(key, 1, length(@prefix)) = @prefix;",
+            reader => (Key: reader.GetString(0), Value: reader.GetString(1)),
+            ("@prefix", keyPrefix));
+        return rows.ToDictionary(row => row.Key, row => row.Value);
+    }
 
-        using var connection = ManifestDatabase.GetConnection();
+    /// <inheritdoc/>
+    public Task SetStateAsync(string key, string? value) => value == null
+        ? ExecuteAsync("DELETE FROM app_state WHERE key = @key;", ("@key", key))
+        : ExecuteAsync(
+            "INSERT INTO app_state (key, value) VALUES (@key, @value) ON CONFLICT(key) DO UPDATE SET value = excluded.value;",
+            ("@key", key),
+            ("@value", value));
+
+    private static (string Where, (string Name, object? Value)[] Parameters) BuildFilter(LibraryQuery query)
+    {
+        var where = new StringBuilder("WHERE LOWER(status) = 'complete'");
+        var parameters = new List<(string, object?)>();
+
+        if (!string.IsNullOrWhiteSpace(query.DeviceUdid))
+        {
+            where.Append(" AND device_udid = @device_udid");
+            parameters.Add(("@device_udid", query.DeviceUdid));
+        }
+
+        if (query.MediaTypes.Count > 0)
+        {
+            var names = query.MediaTypes.Select((type, index) => (Name: $"@type{index}", Value: (object?)type.ToString())).ToList();
+            where.Append($" AND media_type IN ({string.Join(", ", names.Select(name => name.Name))})");
+            parameters.AddRange(names);
+        }
+
+        // Dates are stored as ISO 8601 text, which sorts the same way as the dates themselves.
+        if (query.From is { } from)
+        {
+            where.Append(" AND creation_date >= @from");
+            parameters.Add(("@from", from.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture)));
+        }
+
+        if (query.Before is { } before)
+        {
+            where.Append(" AND creation_date < @before");
+            parameters.Add(("@before", before.ToString("yyyy-MM-ddTHH:mm:ss", CultureInfo.InvariantCulture)));
+        }
+
+        if (!string.IsNullOrWhiteSpace(query.Search))
+        {
+            where.Append(" AND instr(LOWER(file_name), LOWER(@search)) > 0");
+            parameters.Add(("@search", query.Search.Trim()));
+        }
+
+        return (where.ToString(), parameters.ToArray());
+    }
+
+    private static async Task<int> ExecuteAsync(string sql, params (string Name, object? Value)[] parameters)
+    {
+        await using var connection = ManifestDatabase.GetConnection();
         await connection.OpenAsync();
+        await using var command = CreateCommand(connection, sql, parameters);
+        return await command.ExecuteNonQueryAsync();
+    }
 
-        using var command = connection.CreateCommand();
+    private static async Task<long> ScalarAsync(string sql, params (string Name, object? Value)[] parameters)
+    {
+        await using var connection = ManifestDatabase.GetConnection();
+        await connection.OpenAsync();
+        await using var command = CreateCommand(connection, sql, parameters);
+        return Convert.ToInt64(await command.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
+    }
+
+    private static async Task<List<T>> QueryAsync<T>(string sql, Func<SqliteDataReader, T> parse, params (string Name, object? Value)[] parameters)
+    {
+        await using var connection = ManifestDatabase.GetConnection();
+        await connection.OpenAsync();
+        await using var command = CreateCommand(connection, sql, parameters);
+        await using var reader = await command.ExecuteReaderAsync();
+        var rows = new List<T>();
+        while (await reader.ReadAsync())
+        {
+            rows.Add(parse(reader));
+        }
+
+        return rows;
+    }
+
+    private static SqliteCommand CreateCommand(SqliteConnection connection, string sql, (string Name, object? Value)[] parameters)
+    {
+        var command = connection.CreateCommand();
         command.CommandText = sql;
-        command.Parameters.AddWithValue("@device_udid", deviceUdid);
-
-        int rows = await command.ExecuteNonQueryAsync();
-        _logger.LogInformation("Cleaned up {Count} non-complete records for device {DeviceUdid}.", rows, deviceUdid);
-    }
-
-    private static BackupSession ParseBackupSession(SqliteDataReader reader)
-    {
-        int id = reader.GetInt32(0);
-        string deviceUdid = reader.GetString(1);
-        string deviceName = reader.IsDBNull(2) ? string.Empty : reader.GetString(2);
-        DateTime startedAt = ParseIsoDateTime(reader.GetString(3));
-        DateTime? completedAt = reader.IsDBNull(4) ? null : ParseIsoDateTime(reader.GetString(4));
-        int totalFiles = reader.GetInt32(5);
-        int newFiles = reader.GetInt32(6);
-        int skippedFiles = reader.GetInt32(7);
-        int failedFiles = reader.GetInt32(8);
-        long totalBytes = reader.GetInt64(9);
-        string statusStr = reader.GetString(10);
-
-        if (!Enum.TryParse<BackupStatus>(statusStr, ignoreCase: true, out var status))
+        foreach (var (name, value) in parameters)
         {
-            status = BackupStatus.InProgress;
+            command.Parameters.AddWithValue(name, value ?? DBNull.Value);
         }
 
-        return new BackupSession
-        {
-            Id = id,
-            DeviceUdid = deviceUdid,
-            DeviceName = deviceName,
-            StartedAt = startedAt,
-            CompletedAt = completedAt,
-            TotalFiles = totalFiles,
-            NewFiles = newFiles,
-            SkippedFiles = skippedFiles,
-            FailedFiles = failedFiles,
-            TotalBytes = totalBytes,
-            Status = status
-        };
+        return command;
     }
 
-    private static DateTime ParseIsoDateTime(string value)
+    private static BackupFileRecord ParseFile(SqliteDataReader reader) => new()
     {
-        if (DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
-        {
-            return parsed;
-        }
+        Id = reader.GetInt32(0),
+        DeviceUdid = reader.GetString(1),
+        SourcePath = reader.GetString(2),
+        DestPath = reader.GetString(3),
+        FileName = reader.GetString(4),
+        FileSize = reader.GetInt64(5),
+        CreationDate = ParseDate(reader.GetString(6)),
+        ModificationDate = reader.IsDBNull(7) ? null : ParseDate(reader.GetString(7)),
+        Sha256Hash = reader.IsDBNull(8) ? null : reader.GetString(8),
+        MediaType = ParseEnum(reader.GetString(9), MediaType.Photo),
+        BackupDate = ParseDate(reader.GetString(10)),
+        Status = ParseEnum(reader.GetString(11), BackupStatus.Complete),
+        SourceSize = reader.GetInt64(12),
+        SessionId = reader.IsDBNull(13) ? null : reader.GetInt32(13)
+    };
 
-        return DateTime.UtcNow;
-    }
+    private static BackupSession ParseSession(SqliteDataReader reader) => new()
+    {
+        Id = reader.GetInt32(0),
+        DeviceUdid = reader.GetString(1),
+        DeviceName = reader.GetString(2),
+        StartedAt = ParseDate(reader.GetString(3)),
+        CompletedAt = reader.IsDBNull(4) ? null : ParseDate(reader.GetString(4)),
+        TotalFiles = reader.GetInt32(5),
+        NewFiles = reader.GetInt32(6),
+        SkippedFiles = reader.GetInt32(7),
+        FailedFiles = reader.GetInt32(8),
+        TotalBytes = reader.GetInt64(9),
+        Status = ParseEnum(reader.GetString(10), BackupStatus.InProgress),
+        ErrorMessage = reader.IsDBNull(11) ? null : reader.GetString(11)
+    };
+
+    private static string Format(DateTime value) => value.ToString(Iso8601Format, CultureInfo.InvariantCulture);
+
+    private static T ParseEnum<T>(string value, T fallback) where T : struct, Enum =>
+        Enum.TryParse<T>(value, ignoreCase: true, out var parsed) ? parsed : fallback;
+
+    private static DateTime ParseDate(string value) =>
+        DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed)
+            ? parsed
+            : DateTime.UnixEpoch;
 }

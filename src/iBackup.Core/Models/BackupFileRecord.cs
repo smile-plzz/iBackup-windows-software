@@ -64,4 +64,14 @@ public class BackupFileRecord
     /// Gets or sets the completion status of the backup for this file.
     /// </summary>
     public BackupStatus Status { get; set; } = BackupStatus.Complete;
+
+    /// <summary>
+    /// Gets or sets the size the device reported. It can differ from the stored size when iOS converts media while copying.
+    /// </summary>
+    public long SourceSize { get; set; }
+
+    /// <summary>
+    /// Gets or sets the session that copied the file, if known.
+    /// </summary>
+    public int? SessionId { get; set; }
 }

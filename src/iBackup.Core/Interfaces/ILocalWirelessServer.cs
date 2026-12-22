@@ -1,72 +1,88 @@
 namespace iBackup.Core.Interfaces;
 
-using System;
-using System.Threading;
-using System.Threading.Tasks;
+using iBackup.Core.Models;
 
 /// <summary>
-/// Provides a zero-configuration embedded local Wi-Fi synchronization server,
-/// allowing iOS devices on the same local network to back up photos and videos cable-free.
+/// Settings for one run of the Wi-Fi backup page.
 /// </summary>
-public interface ILocalWirelessServer : IDisposable
+/// <param name="DestinationPath">The backup folder.</param>
+/// <param name="Rules">How copies are arranged and named.</param>
+/// <param name="Port">The port to listen on.</param>
+/// <param name="Pin">A fixed pairing PIN, or null for a random one.</param>
+/// <param name="LoopbackOnly">Whether only this PC can connect. Used by tests.</param>
+public sealed record WirelessOptions(string DestinationPath, BackupRules Rules, int Port, string? Pin = null, bool LoopbackOnly = false);
+
+/// <summary>
+/// Progress of one file arriving over Wi-Fi.
+/// </summary>
+/// <param name="FileName">The file name.</param>
+/// <param name="BytesReceived">The bytes received so far.</param>
+/// <param name="TotalBytes">The expected size.</param>
+public sealed record WirelessProgress(string FileName, long BytesReceived, long TotalBytes);
+
+/// <summary>
+/// What happened to a file sent over Wi-Fi.
+/// </summary>
+public enum WirelessOutcome
 {
-    /// <summary>
-    /// Event raised when an iOS client connects to the wireless companion endpoint.
-    /// </summary>
-    event EventHandler<string>? ClientConnected;
+    /// <summary>A new copy was saved.</summary>
+    Saved,
 
-    /// <summary>
-    /// Event raised during active file upload streaming.
-    /// </summary>
-    event EventHandler<(string FileName, long BytesReceived, long TotalBytes)>? UploadProgress;
+    /// <summary>The same content was already in the backup.</summary>
+    Duplicate,
 
-    /// <summary>
-    /// Event raised when a file is successfully received and persisted to disk.
-    /// </summary>
-    event EventHandler<string>? FileReceived;
-
-    /// <summary>
-    /// Gets a value indicating whether the local wireless server is actively listening.
-    /// </summary>
-    bool IsRunning { get; }
-
-    /// <summary>
-    /// Gets the port number the server is listening on.
-    /// </summary>
-    int Port { get; }
-
-    /// <summary>
-    /// Gets the primary local IPv4 address of this machine on the LAN.
-    /// </summary>
-    string LocalIpAddress { get; }
-
-    /// <summary>
-    /// Gets the 4-digit security pairing PIN for the current session.
-    /// </summary>
-    string PairingPin { get; }
-
-    /// <summary>
-    /// Gets the full HTTP URL for pairing (e.g., http://192.168.1.50:52424/?pin=1234).
-    /// </summary>
-    string ServerUrl { get; }
-
-    /// <summary>
-    /// Starts the wireless companion listener.
-    /// </summary>
-    /// <param name="destinationRootPath">The directory where incoming files will be saved.</param>
-    /// <param name="port">The local port to bind (default 52424).</param>
-    /// <param name="ct">Cancellation token.</param>
-    Task StartAsync(string destinationRootPath, int port = 52424, CancellationToken ct = default);
-
-    /// <summary>
-    /// Stops the wireless companion listener.
-    /// </summary>
-    Task StopAsync();
-
-    /// <summary>
-    /// Generates a standalone SVG QR Code representation of the pairing URL.
-    /// </summary>
-    /// <returns>An SVG XML string representing the QR code.</returns>
-    string GenerateQrCodeSvg();
+    /// <summary>The file could not be saved.</summary>
+    Failed
 }
 
+/// <summary>
+/// The result of one file sent over Wi-Fi.
+/// </summary>
+/// <param name="FileName">The file name.</param>
+/// <param name="Outcome">What happened.</param>
+/// <param name="Path">Where the copy is, if there is one.</param>
+/// <param name="Error">Why it failed, if it did.</param>
+public sealed record WirelessResult(string FileName, WirelessOutcome Outcome, string? Path = null, string? Error = null);
+
+/// <summary>
+/// Serves a page on the local network that lets a phone send photos and videos to this PC.
+/// </summary>
+public interface ILocalWirelessServer : IAsyncDisposable
+{
+    /// <summary>Raised when the server starts or stops.</summary>
+    event EventHandler? StateChanged;
+
+    /// <summary>Raised when a device pairs, with its name.</summary>
+    event EventHandler<string>? DevicePaired;
+
+    /// <summary>Raised while a file arrives.</summary>
+    event EventHandler<WirelessProgress>? UploadProgress;
+
+    /// <summary>Raised after each file.</summary>
+    event EventHandler<WirelessResult>? FileProcessed;
+
+    /// <summary>Raised when a device has finished sending a group of files.</summary>
+    event EventHandler<BackupSession>? TransferCompleted;
+
+    /// <summary>Gets a value indicating whether the page is available.</summary>
+    bool IsRunning { get; }
+
+    /// <summary>Gets the current pairing PIN.</summary>
+    string Pin { get; }
+
+    /// <summary>Gets the address to type on the phone.</summary>
+    string Url { get; }
+
+    /// <summary>Gets the address in the QR code, which pairs without the PIN.</summary>
+    string PairingUrl { get; }
+
+    /// <summary>Starts the page.</summary>
+    /// <exception cref="IOException">The port is in use or cannot be opened.</exception>
+    Task StartAsync(WirelessOptions options, CancellationToken ct = default);
+
+    /// <summary>Stops the page.</summary>
+    Task StopAsync();
+
+    /// <summary>Creates a PNG of the pairing QR code.</summary>
+    byte[] CreateQrCode();
+}

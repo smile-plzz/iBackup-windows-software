@@ -11,4 +11,10 @@ public record TransferResult(
     bool Success,
     long BytesTransferred,
     string? ErrorMessage,
-    TimeSpan Duration);
+    TimeSpan Duration)
+{
+    /// <summary>
+    /// Gets a value indicating whether the device is gone, so trying further files is pointless.
+    /// </summary>
+    public bool DeviceLost { get; init; }
+}

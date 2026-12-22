@@ -1,19 +1,19 @@
 namespace iBackup.Core.Data;
 
+using iBackup.Core.Services;
 using Microsoft.Data.Sqlite;
 
 /// <summary>
-/// Provides SQLite database initialization, connection string generation, and table management.
+/// Creates, opens, and upgrades the SQLite manifest.
 /// </summary>
 public static class ManifestDatabase
 {
+    /// <summary>The schema version written by this release.</summary>
+    public const int SchemaVersion = 3;
+
     private const string DatabaseFileName = "manifest.db";
-    private const string AppFolderName = "iBackup";
 
     private const string CreateTablesSql = """
-        PRAGMA journal_mode = WAL;
-        PRAGMA synchronous = NORMAL;
-
         CREATE TABLE IF NOT EXISTS backed_up_files (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             device_udid TEXT NOT NULL,
@@ -30,8 +30,6 @@ public static class ManifestDatabase
             UNIQUE(device_udid, source_path)
         );
 
-        CREATE INDEX IF NOT EXISTS idx_fingerprint ON backed_up_files(device_udid, file_name, file_size, creation_date);
-
         CREATE TABLE IF NOT EXISTS backup_sessions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             device_udid TEXT NOT NULL,
@@ -46,145 +44,171 @@ public static class ManifestDatabase
             status TEXT NOT NULL DEFAULT 'in_progress'
         );
 
-        CREATE TABLE IF NOT EXISTS device_settings (
-            device_udid TEXT PRIMARY KEY,
-            device_name TEXT NOT NULL,
-            destination_path TEXT,
-            auto_backup INTEGER DEFAULT 1,
-            organization_mode TEXT DEFAULT 'YearMonth',
-            include_photos INTEGER DEFAULT 1,
-            include_videos INTEGER DEFAULT 1,
-            include_raw INTEGER DEFAULT 1,
-            include_screenshots INTEGER DEFAULT 1,
-            verify_integrity INTEGER DEFAULT 0,
-            minimize_to_tray INTEGER DEFAULT 1,
-            start_with_windows INTEGER DEFAULT 0,
-            enable_wireless INTEGER DEFAULT 1,
-            wireless_port INTEGER DEFAULT 52424,
-            schedule_json TEXT,
-            last_seen TEXT
+        CREATE TABLE IF NOT EXISTS session_failures (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id INTEGER NOT NULL,
+            source_path TEXT NOT NULL,
+            file_name TEXT NOT NULL,
+            file_size INTEGER NOT NULL,
+            creation_date TEXT NOT NULL,
+            modification_date TEXT,
+            media_type TEXT NOT NULL,
+            reason TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS app_state (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
         );
         """;
 
-    private static readonly string[] Migrations = new[]
-    {
-        "ALTER TABLE device_settings ADD COLUMN start_with_windows INTEGER DEFAULT 0;",
-        "ALTER TABLE device_settings ADD COLUMN enable_wireless INTEGER DEFAULT 1;",
-        "ALTER TABLE device_settings ADD COLUMN wireless_port INTEGER DEFAULT 52424;",
-        "ALTER TABLE device_settings ADD COLUMN schedule_json TEXT;"
-    };
+    private const string CreateIndexesSql = """
+        CREATE INDEX IF NOT EXISTS idx_fingerprint ON backed_up_files(device_udid, file_name, file_size, creation_date);
+        CREATE INDEX IF NOT EXISTS idx_name_size ON backed_up_files(file_name, file_size);
+        CREATE INDEX IF NOT EXISTS idx_hash ON backed_up_files(sha256_hash);
+        CREATE INDEX IF NOT EXISTS idx_created ON backed_up_files(creation_date);
+        CREATE INDEX IF NOT EXISTS idx_failures_session ON session_failures(session_id);
+        """;
 
     /// <summary>
-    /// Gets the absolute filesystem path to the SQLite manifest database file.
+    /// Gets the absolute path to the manifest file.
     /// </summary>
-    /// <returns>The full path to manifest.db located in the user's LocalApplicationData folder.</returns>
-    public static string GetDatabasePath()
-    {
-        string localAppData = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
-        return Path.Combine(localAppData, AppFolderName, DatabaseFileName);
-    }
+    public static string GetDatabasePath() => Path.Combine(AppPaths.DataDirectory, DatabaseFileName);
 
     /// <summary>
-    /// Gets or sets an optional custom connection string (primarily used for unit/integration testing).
+    /// Gets or sets an optional connection string used by tests.
     /// </summary>
     public static string? CustomConnectionString { get; set; }
 
     /// <summary>
-    /// Gets the standard SQLite connection string pointing to the manifest database.
+    /// Gets the connection string for the manifest.
     /// </summary>
-    /// <returns>A connection string string suitable for <see cref="SqliteConnection"/>.</returns>
-    public static string GetConnectionString()
-    {
-        if (!string.IsNullOrWhiteSpace(CustomConnectionString))
-        {
-            return CustomConnectionString;
-        }
-
-        string dbPath = GetDatabasePath();
-        return $"Data Source={dbPath};";
-    }
+    public static string GetConnectionString() => string.IsNullOrWhiteSpace(CustomConnectionString)
+        ? new SqliteConnectionStringBuilder { DataSource = GetDatabasePath() }.ToString()
+        : CustomConnectionString;
 
     /// <summary>
-    /// Creates a new <see cref="SqliteConnection"/> using the default connection string.
+    /// Creates an unopened connection to the manifest.
     /// </summary>
-    /// <returns>An un-opened <see cref="SqliteConnection"/> instance.</returns>
-    public static SqliteConnection GetConnection()
-    {
-        return new SqliteConnection(GetConnectionString());
-    }
+    public static SqliteConnection GetConnection() => new(GetConnectionString());
 
     /// <summary>
-    /// Ensures the database directory, database file, and schema tables and indexes exist.
+    /// Creates the manifest, or upgrades an older one after saving a copy of it.
     /// </summary>
-    public static void CreateDatabase()
-    {
-        if (string.IsNullOrWhiteSpace(CustomConnectionString))
-        {
-            string dbPath = GetDatabasePath();
-            string? directory = Path.GetDirectoryName(dbPath);
-
-            if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-        }
-
-        using var connection = GetConnection();
-        connection.Open();
-
-        using (var command = connection.CreateCommand())
-        {
-            command.CommandText = CreateTablesSql;
-            command.ExecuteNonQuery();
-        }
-
-        ApplyMigrations(connection);
-    }
-
-    /// <summary>
-    /// Asynchronously ensures the database directory, database file, and schema tables and indexes exist.
-    /// </summary>
-    /// <param name="cancellationToken">A token to cancel the operation.</param>
-    /// <returns>A task that represents the initialization operation.</returns>
     public static async Task CreateDatabaseAsync(CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(CustomConnectionString))
         {
-            string dbPath = GetDatabasePath();
-            string? directory = Path.GetDirectoryName(dbPath);
-
-            if (!string.IsNullOrEmpty(directory) && !Directory.Exists(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
+            Directory.CreateDirectory(AppPaths.DataDirectory);
         }
 
-        using var connection = GetConnection();
+        await using var connection = GetConnection();
         await connection.OpenAsync(cancellationToken);
+        Execute(connection, null, "PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;");
 
-        using (var command = connection.CreateCommand())
+        long version = Convert.ToInt64(Scalar(connection, "PRAGMA user_version;"));
+        if (version >= SchemaVersion)
         {
-            command.CommandText = CreateTablesSql;
-            await command.ExecuteNonQueryAsync(cancellationToken);
+            return;
         }
 
-        ApplyMigrations(connection);
+        bool isUpgrade = TableExists(connection, "backed_up_files");
+        if (isUpgrade)
+        {
+            SaveCopyBeforeUpgrade(connection, version);
+        }
+
+        using var transaction = connection.BeginTransaction();
+        Execute(connection, transaction, CreateTablesSql);
+        AddColumn(connection, transaction, "backed_up_files", "source_size", "INTEGER NOT NULL DEFAULT 0");
+        AddColumn(connection, transaction, "backed_up_files", "session_id", "INTEGER");
+        AddColumn(connection, transaction, "backup_sessions", "error_message", "TEXT");
+        Execute(connection, transaction, CreateIndexesSql);
+
+        if (isUpgrade)
+        {
+            LegacySettingsMigration.Run(connection, transaction);
+        }
+
+        Execute(connection, transaction, $"PRAGMA user_version = {SchemaVersion};");
+        transaction.Commit();
     }
 
-    private static void ApplyMigrations(SqliteConnection connection)
+    /// <summary>
+    /// Returns true when the named table exists.
+    /// </summary>
+    internal static bool TableExists(SqliteConnection connection, string table, SqliteTransaction? transaction = null)
     {
-        foreach (var sql in Migrations)
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = "SELECT COUNT(1) FROM sqlite_master WHERE type = 'table' AND name = @name;";
+        command.Parameters.AddWithValue("@name", table);
+        return Convert.ToInt64(command.ExecuteScalar()) > 0;
+    }
+
+    /// <summary>
+    /// Lists the columns of a table.
+    /// </summary>
+    internal static HashSet<string> GetColumns(SqliteConnection connection, SqliteTransaction? transaction, string table)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = $"PRAGMA table_info({table});";
+        using var reader = command.ExecuteReader();
+        var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        while (reader.Read())
         {
-            try
-            {
-                using var command = connection.CreateCommand();
-                command.CommandText = sql;
-                command.ExecuteNonQuery();
-            }
-            catch (SqliteException)
-            {
-                // Column already exists or duplicate column; ignore safely
-            }
+            columns.Add(reader.GetString(1));
         }
+
+        return columns;
+    }
+
+    private static void SaveCopyBeforeUpgrade(SqliteConnection connection, long version)
+    {
+        string source = connection.DataSource;
+        if (string.IsNullOrWhiteSpace(source) || source.Equals(":memory:", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        string copyPath = $"{source}.before-v{SchemaVersion}-from-v{version}.bak";
+        if (File.Exists(copyPath))
+        {
+            return;
+        }
+
+        // Write to a temporary name first, so an interrupted copy is never mistaken for a complete one.
+        string temporaryPath = $"{copyPath}.{Guid.NewGuid():N}.tmp";
+        using (var copy = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = temporaryPath, Pooling = false }.ToString()))
+        {
+            copy.Open();
+            connection.BackupDatabase(copy);
+        }
+
+        File.Move(temporaryPath, copyPath);
+    }
+
+    private static void AddColumn(SqliteConnection connection, SqliteTransaction transaction, string table, string column, string definition)
+    {
+        if (!GetColumns(connection, transaction, table).Contains(column))
+        {
+            Execute(connection, transaction, $"ALTER TABLE {table} ADD COLUMN {column} {definition};");
+        }
+    }
+
+    private static object? Scalar(SqliteConnection connection, string sql)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandText = sql;
+        return command.ExecuteScalar();
+    }
+
+    private static void Execute(SqliteConnection connection, SqliteTransaction? transaction, string sql)
+    {
+        using var command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = sql;
+        command.ExecuteNonQuery();
     }
 }

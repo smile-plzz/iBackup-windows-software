@@ -1,0 +1,243 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>iBackup</title>
+<style>
+  :root {
+    --page: #f3f4f7; --card: #ffffff; --text: #14181f; --quiet: #5a6372; --line: #dfe3ea;
+    --accent: #0a5fd0; --on-accent: #ffffff; --good: #0b7a45; --bad: #b3261e;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --page: #101216; --card: #1b1e24; --text: #f1f3f6; --quiet: #a3acba; --line: #31363f;
+      --accent: #74b2ff; --on-accent: #0b1a2e; --good: #62d39a; --bad: #ff9d94;
+    }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; background: var(--page); color: var(--text);
+    font: 17px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    padding: max(24px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
+  }
+  main { max-width: 460px; margin: 0 auto; }
+  h1 { font-size: 28px; line-height: 1.2; margin: 8px 0 6px; }
+  p { margin: 0 0 16px; }
+  .quiet { color: var(--quiet); font-size: 15px; }
+  section { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 20px; margin-top: 18px; }
+  button, .button {
+    display: block; width: 100%; min-height: 52px; padding: 14px 18px; border: 0; border-radius: 13px;
+    background: var(--accent); color: var(--on-accent); font: inherit; font-weight: 600; text-align: center; cursor: pointer;
+  }
+  .second { background: transparent; color: var(--accent); border: 1px solid var(--line); margin-top: 10px; }
+  input[type=file] { position: absolute; opacity: 0; width: 1px; height: 1px; }
+  input[type=file]:focus-visible + .button, button:focus-visible, #pin:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
+  label.field { display: block; font-weight: 600; margin-bottom: 8px; }
+  #pin {
+    width: 100%; padding: 13px; margin-bottom: 12px; border-radius: 13px; border: 1px solid var(--line);
+    background: var(--page); color: var(--text); font: 600 24px/1.2 ui-monospace, Menlo, monospace; letter-spacing: .2em; text-align: center;
+  }
+  progress { width: 100%; height: 10px; accent-color: var(--accent); }
+  .row { display: flex; justify-content: space-between; gap: 12px; font-variant-numeric: tabular-nums; }
+  .file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .error { color: var(--bad); }
+  .good { color: var(--good); }
+  ul { margin: 0 0 16px; padding-left: 20px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Send photos to your PC</h1>
+  <p class="quiet">Files travel over your Wi-Fi, straight to the backup folder.</p>
+
+  <section id="pairing" hidden>
+    <form id="pairForm">
+      <label class="field" for="pin">PIN shown in iBackup</label>
+      <input id="pin" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required>
+      <p id="pairError" class="error" role="alert" hidden></p>
+      <button type="submit">Connect</button>
+    </form>
+  </section>
+
+  <section id="choose" hidden>
+    <input type="file" id="files" multiple accept="image/*,video/*">
+    <label class="button" for="files">Choose photos and videos</label>
+    <p class="quiet" style="margin: 14px 0 0">Keep this page open and the screen on until it finishes. To keep HEIC originals, check the format under Options in the photo picker.</p>
+  </section>
+
+  <section id="sending" hidden>
+    <div class="row"><strong id="count"></strong><span id="percent"></span></div>
+    <progress id="bar" max="100" value="0" aria-label="Upload progress"></progress>
+    <p id="current" class="quiet file" style="margin: 8px 0 0"></p>
+    <button id="stop" class="second" type="button">Stop</button>
+  </section>
+
+  <section id="result" hidden aria-live="polite">
+    <h2 id="resultTitle" style="margin: 0 0 8px; font-size: 20px"></h2>
+    <ul id="resultList"></ul>
+    <button id="retry" type="button" hidden>Try the failed files again</button>
+    <button id="more" class="second" type="button">Send more</button>
+  </section>
+</main>
+<script>
+(() => {
+  'use strict';
+  const $ = id => document.getElementById(id);
+  const store = {
+    get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+    set(k, v) { try { localStorage.setItem(k, v); } catch { /* Private browsing can block storage. */ } }
+  };
+
+  let client = store.get('ibackup-client');
+  if (!/^[a-z0-9]{8,32}$/.test(client || '')) {
+    client = Array.from(crypto.getRandomValues(new Uint8Array(10)), b => b.toString(16).padStart(2, '0')).join('');
+    store.set('ibackup-client', client);
+  }
+
+  const query = new URLSearchParams(location.search);
+  let key = query.get('k') || store.get('ibackup-key') || '';
+  if (query.has('k')) history.replaceState(null, '', '/');
+
+  let failed = [];
+  let stopped = false;
+  let request = null;
+
+  function show(...ids) {
+    for (const id of ['pairing', 'choose', 'sending', 'result']) $(id).hidden = !ids.includes(id);
+  }
+
+  async function connect() {
+    if (key) {
+      try {
+        const response = await fetch('/api/status', { headers: { 'X-iBackup-Key': key } });
+        if (response.ok) { store.set('ibackup-key', key); show('choose'); return; }
+      } catch { /* Ask for the PIN below. */ }
+    }
+    key = '';
+    show('pairing');
+  }
+
+  $('pairForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    $('pairError').hidden = true;
+    try {
+      const response = await fetch('/api/pair', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pin: $('pin').value.trim() })
+      });
+      const body = await response.json();
+      if (!response.ok) throw new Error(body.error);
+      key = body.key;
+      await connect();
+    } catch (error) {
+      $('pairError').textContent = error.message || 'The PC did not answer.';
+      $('pairError').hidden = false;
+    }
+  });
+
+  async function signature(file) {
+    let hash = 2166136261;
+    const block = 65536;
+    for (const start of [0, Math.max(0, file.size - block)]) {
+      const bytes = new Uint8Array(await file.slice(start, start + block).arrayBuffer());
+      for (const byte of bytes) hash = Math.imul(hash ^ byte, 16777619);
+    }
+    return (hash >>> 0).toString(16).padStart(8, '0');
+  }
+
+  function describe(file) {
+    return new URLSearchParams({ client, name: file.name, size: file.size, modified: file.lastModified || 0 });
+  }
+
+  async function alreadySaved(file) {
+    const parameters = describe(file);
+    parameters.set('sig', await signature(file));
+    const response = await fetch('/api/check?' + parameters, { headers: { 'X-iBackup-Key': key } });
+    return response.ok && (await response.json()).exists;
+  }
+
+  function upload(file, onProgress) {
+    return new Promise((resolve, reject) => {
+      request = new XMLHttpRequest();
+      request.open('POST', '/api/upload?' + describe(file));
+      request.setRequestHeader('X-iBackup-Key', key);
+      request.setRequestHeader('Content-Type', 'application/octet-stream');
+      request.upload.onprogress = event => onProgress(event.loaded);
+      request.onload = () => {
+        let body = {};
+        try { body = JSON.parse(request.responseText); } catch { /* Handled by the status below. */ }
+        if (request.status === 200) resolve(body.saved);
+        else reject(new Error(body.error || 'The PC could not save this file.'));
+      };
+      request.onerror = () => reject(new Error('The connection to the PC was lost.'));
+      request.onabort = () => reject(new Error('Stopped.'));
+      request.send(file);
+    });
+  }
+
+  async function send(files) {
+    if (!files.length) return;
+    stopped = false;
+    failed = [];
+    let saved = 0, skipped = 0, doneBytes = 0;
+    const totalBytes = files.reduce((sum, file) => sum + file.size, 0) || 1;
+    const update = bytes => {
+      const percent = Math.min(100, Math.round(bytes / totalBytes * 100));
+      $('bar').value = percent;
+      $('percent').textContent = percent + '%';
+    };
+    show('sending');
+    update(0);
+
+    for (let i = 0; i < files.length; i++) {
+      const file = files[i];
+      if (stopped) { failed.push({ file, reason: 'Stopped.' }); continue; }
+      $('count').textContent = `${i + 1} of ${files.length}`;
+      $('current').textContent = file.name;
+      try {
+        if (await alreadySaved(file)) skipped++;
+        else if (await upload(file, loaded => update(doneBytes + loaded))) saved++;
+        else skipped++;
+      } catch (error) {
+        failed.push({ file, reason: error.message });
+      }
+      doneBytes += file.size;
+      update(doneBytes);
+    }
+
+    fetch('/api/finish?' + new URLSearchParams({ client }), { method: 'POST', headers: { 'X-iBackup-Key': key } }).catch(() => {});
+
+    const title = $('resultTitle');
+    title.textContent = failed.length ? 'Some files were not saved' : 'All done';
+    title.className = failed.length ? 'error' : 'good';
+    const lines = [];
+    if (saved) lines.push(`${saved} saved on your PC`);
+    if (skipped) lines.push(`${skipped} already backed up`);
+    for (const { file, reason } of failed.slice(0, 5)) lines.push(`${file.name}: ${reason}`);
+    if (failed.length > 5) lines.push(`and ${failed.length - 5} more not saved`);
+    $('resultList').replaceChildren(...lines.map(text => {
+      const item = document.createElement('li');
+      item.textContent = text;
+      return item;
+    }));
+    $('retry').hidden = !failed.length;
+    show('result');
+  }
+
+  $('files').addEventListener('change', event => {
+    const files = Array.from(event.target.files);
+    event.target.value = '';
+    send(files);
+  });
+  $('stop').addEventListener('click', () => { stopped = true; if (request) request.abort(); });
+  $('retry').addEventListener('click', () => send(failed.map(item => item.file)));
+  $('more').addEventListener('click', () => connect());
+  connect();
+})();
+</script>
+</body>
+</html>

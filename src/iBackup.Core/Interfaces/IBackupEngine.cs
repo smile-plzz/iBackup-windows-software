@@ -3,56 +3,48 @@ namespace iBackup.Core.Interfaces;
 using iBackup.Core.Models;
 
 /// <summary>
-/// Orchestrates and manages end-to-end media backup operations from an iOS device.
+/// Scans a device and copies its media.
 /// </summary>
 public interface IBackupEngine
 {
-    /// <summary>
-    /// Occurs when backup progress or throughput metrics are updated.
-    /// </summary>
+    /// <summary>Raised while a backup scans and copies.</summary>
     event EventHandler<BackupProgress>? ProgressChanged;
 
-    /// <summary>
-    /// Occurs when a backup session finishes execution.
-    /// </summary>
+    /// <summary>Raised when a backup reaches its end, even if some files failed.</summary>
     event EventHandler<BackupSession>? BackupCompleted;
 
-    /// <summary>
-    /// Occurs when an unhandled error terminates the backup process.
-    /// </summary>
+    /// <summary>Raised when a backup is cancelled or stops early.</summary>
     event EventHandler<Exception>? BackupFailed;
 
-    /// <summary>
-    /// Begins the backup execution for the specified device according to provided settings.
-    /// </summary>
-    /// <param name="device">The device to back up.</param>
-    /// <param name="settings">The backup configuration settings.</param>
-    /// <param name="ct">A cancellation token to observe.</param>
-    /// <returns>A task that completes with the final <see cref="BackupSession"/> summary.</returns>
-    Task<BackupSession> StartBackupAsync(DeviceInfo device, BackupSettings settings, CancellationToken ct = default);
-
-    /// <summary>
-    /// Pauses an ongoing backup operation without cancelling it.
-    /// </summary>
-    void Pause();
-
-    /// <summary>
-    /// Resumes an ongoing backup operation that was previously paused.
-    /// </summary>
-    void Resume();
-
-    /// <summary>
-    /// Cancels an active backup operation immediately.
-    /// </summary>
-    void Cancel();
-
-    /// <summary>
-    /// Gets a value indicating whether a backup operation is currently executing.
-    /// </summary>
+    /// <summary>Gets a value indicating whether a scan or backup is running.</summary>
     bool IsRunning { get; }
 
-    /// <summary>
-    /// Gets a value indicating whether the active backup is currently paused.
-    /// </summary>
+    /// <summary>Gets a value indicating whether the backup is paused.</summary>
     bool IsPaused { get; }
+
+    /// <summary>Lists the media on a device without copying anything.</summary>
+    Task<IReadOnlyList<PreviewItem>> PreviewAsync(DeviceInfo device, IProgress<int>? found = null, CancellationToken ct = default);
+
+    /// <summary>Copies new media from the device.</summary>
+    /// <param name="device">The connected device.</param>
+    /// <param name="settings">The settings for this run.</param>
+    /// <param name="selection">Exact files to copy, or null to scan and apply the media type choices.</param>
+    /// <param name="ct">Cancels the backup.</param>
+    Task<BackupSession> StartBackupAsync(
+        DeviceInfo device,
+        BackupSettings settings,
+        IReadOnlyList<ScannedFile>? selection = null,
+        CancellationToken ct = default);
+
+    /// <summary>Pauses after the current file.</summary>
+    void Pause();
+
+    /// <summary>Continues a paused backup.</summary>
+    void Resume();
+
+    /// <summary>Stops the backup at the user's request.</summary>
+    void Cancel();
+
+    /// <summary>Stops the backup because of a problem, which is recorded as the reason.</summary>
+    void Abort(Exception reason);
 }

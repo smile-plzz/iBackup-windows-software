@@ -59,4 +59,9 @@ public class BackupSession
     /// Gets or sets the final or current status of the backup session.
     /// </summary>
     public BackupStatus Status { get; set; } = BackupStatus.InProgress;
+
+    /// <summary>
+    /// Gets or sets why the session stopped early, if it did.
+    /// </summary>
+    public string? ErrorMessage { get; set; }
 }

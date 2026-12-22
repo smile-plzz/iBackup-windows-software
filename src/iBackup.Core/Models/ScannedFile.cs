@@ -18,6 +18,17 @@ public record ScannedFile(
     MediaType MediaType)
 {
     /// <summary>
+    /// Gets a value indicating whether the device reported a usable capture date.
+    /// </summary>
+    public bool HasKnownDate => CreationDate.Year > 1980;
+
+    /// <summary>
+    /// Gets a value indicating whether this is the motion clip that belongs to a Live Photo.
+    /// </summary>
+    public bool IsLivePhotoClip =>
+        MediaType == MediaType.LivePhoto && FileName.EndsWith(".mov", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
     /// Gets a fast unique fingerprint string composed of file name, size, and creation timestamp for deduplication.
     /// </summary>
     public string Fingerprint => $"{FileName}_{FileSize}_{CreationDate:yyyyMMddHHmmss}";

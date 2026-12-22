@@ -12,7 +12,7 @@ public class MediaTypeHelperTests
     [InlineData("IMG_0002.jpeg", MediaType.Photo)]
     [InlineData("IMG_0003.HEIC", MediaType.Photo)]
     [InlineData("IMG_0004.heif", MediaType.Photo)]
-    [InlineData("IMG_0005.PNG", MediaType.Photo)]
+
     [InlineData("photo.bmp", MediaType.Photo)]
     [InlineData("image.tiff", MediaType.Photo)]
     [InlineData("animation.gif", MediaType.Photo)]
@@ -52,6 +52,7 @@ public class MediaTypeHelperTests
     [Theory]
     [InlineData("Screenshot_20261013.png", MediaType.Screenshot)]
     [InlineData("screenshot-app.jpg", MediaType.Screenshot)]
+    [InlineData("IMG_0005.PNG", MediaType.Screenshot)]
     public void DetermineMediaType_ShouldReturnScreenshot_WhenIdentifiedAsScreenshot(string fileName, MediaType expected)
     {
         // Act

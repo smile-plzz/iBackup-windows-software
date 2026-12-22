@@ -7,8 +7,16 @@
     <RootNamespace>iBackup.Core</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
+    <!-- Hosts the Wi-Fi backup page. HttpListener cannot serve other devices without admin rights. -->
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <InternalsVisibleTo Include="iBackup.Core.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <PackageReference Include="MediaDevices" Version="2.0.0" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="8.0.10" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.2" />
+    <PackageReference Include="QRCoder" Version="1.6.0" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Web\companion.html" />
   </ItemGroup>
 </Project>

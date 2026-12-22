@@ -38,8 +38,11 @@ public sealed class FileTransferService : IFileTransferService
         var stopwatch = Stopwatch.StartNew();
         long totalBytesWritten = 0;
         bool disconnectedByUs = false;
-        bool createdDestination = false;
+        bool createdPartial = false;
         MediaDevice? mediaDevice = null;
+
+        // Copy under a temporary name, so a crash or power loss never leaves a truncated file that looks complete.
+        string partialPath = $"{destinationPath}.{Guid.NewGuid():N}.partial";
 
         try
         {
@@ -50,8 +53,11 @@ public sealed class FileTransferService : IFileTransferService
                 return new TransferResult(
                     Success: false,
                     BytesTransferred: 0,
-                    ErrorMessage: $"Device with UDID '{deviceUdid}' was not found or is disconnected.",
-                    Duration: stopwatch.Elapsed);
+                    ErrorMessage: "The iPhone is no longer connected.",
+                    Duration: stopwatch.Elapsed)
+                {
+                    DeviceLost = true
+                };
             }
 
             if (!mediaDevice.IsConnected)
@@ -70,15 +76,18 @@ public sealed class FileTransferService : IFileTransferService
             // MediaDevices 2.x performs the WPD transfer asynchronously into the
             // destination stream. The stream remains owned by this service.
             using (var destinationStream = new ProgressFileStream(
-                destinationPath,
+                partialPath,
                 progress))
             {
-                createdDestination = true;
+                createdPartial = true;
                 await mediaDevice.DownloadFileAsync(sourcePath, destinationStream, ct);
                 await destinationStream.FlushAsync(ct);
                 totalBytesWritten = destinationStream.Length;
                 progress?.Report(totalBytesWritten);
             }
+
+            File.Move(partialPath, destinationPath, overwrite: false);
+            createdPartial = false;
 
             stopwatch.Stop();
             _logger.LogDebug("Successfully transferred {SourcePath} to {DestinationPath} ({Bytes} bytes in {Duration})",
@@ -94,7 +103,7 @@ public sealed class FileTransferService : IFileTransferService
         {
             stopwatch.Stop();
             _logger.LogWarning("Transfer of {SourcePath} was canceled.", sourcePath);
-            if (createdDestination) CleanupPartialFile(destinationPath);
+            if (createdPartial) CleanupPartialFile(partialPath);
 
             throw;
         }
@@ -102,13 +111,16 @@ public sealed class FileTransferService : IFileTransferService
         {
             stopwatch.Stop();
             _logger.LogError(ex, "Failed to transfer file {SourcePath} to {DestinationPath}.", sourcePath, destinationPath);
-            if (createdDestination) CleanupPartialFile(destinationPath);
+            if (createdPartial) CleanupPartialFile(partialPath);
 
             return new TransferResult(
                 Success: false,
                 BytesTransferred: totalBytesWritten,
                 ErrorMessage: ex.Message,
-                Duration: stopwatch.Elapsed);
+                Duration: stopwatch.Elapsed)
+            {
+                DeviceLost = !IsStillConnected(deviceUdid)
+            };
         }
         finally
         {
@@ -123,6 +135,18 @@ public sealed class FileTransferService : IFileTransferService
                     _logger.LogDebug(ex, "Error disconnecting device after file transfer.");
                 }
             }
+        }
+    }
+
+    private static bool IsStillConnected(string deviceUdid)
+    {
+        try
+        {
+            return FindDevice(deviceUdid) != null;
+        }
+        catch (Exception)
+        {
+            return false;
         }
     }
 
