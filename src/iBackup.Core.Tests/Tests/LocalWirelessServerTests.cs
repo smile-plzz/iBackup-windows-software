@@ -198,16 +198,10 @@ public sealed class LocalWirelessServerTests : IAsyncLifetime
         _http.DefaultRequestHeaders.TransferEncodingChunked = hidesItsLength;
         var content = new StringContent("{\"pin\":\"" + new string('1', 5000) + "\"}", System.Text.Encoding.UTF8, "application/json");
 
-        try
-        {
-            using var response = await SendAsync(HttpMethod.Post, path, content);
-            response.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
-        }
-        catch (HttpRequestException)
-        {
-            // The server closes the connection without reading the rest, sometimes before the client has read the answer.
-        }
+        using var response = await SendAsync(HttpMethod.Post, path, content);
 
+        response.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+        response.Headers.ConnectionClose.Should().BeTrue("the rest is not read, so the next request needs a new connection");
         using var normal = await _http.PostAsJsonAsync("/api/pair", new { pin = "246810" });
         normal.StatusCode.Should().Be(HttpStatusCode.OK, "a refused request is not a wrong PIN");
     }

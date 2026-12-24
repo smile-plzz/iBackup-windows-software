@@ -692,6 +692,13 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
 
     private static Task FailAsync(HttpContext context, int status, string message)
     {
+        // A refused request can have a body that nobody reads. The connection then ends, and a client that is not told
+        // would send its next request into it. HTTP/2 has no such header, and ends only the one request.
+        if (HttpProtocol.IsHttp11(context.Request.Protocol))
+        {
+            context.Response.Headers.Connection = "close";
+        }
+
         context.Response.StatusCode = status;
         return context.Response.WriteAsJsonAsync(new { error = message });
     }
