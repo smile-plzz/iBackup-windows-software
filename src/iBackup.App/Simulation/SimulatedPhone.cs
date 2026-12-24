@@ -11,11 +11,30 @@ using iBackup.Core.Services;
 
 /// <summary>
 /// A pretend iPhone for development. Set IBACKUP_SIMULATE=1 in a debug build, and IBACKUP_DATA_DIR to a test folder.
+/// A file named "phone-away" in that folder unplugs it, and one named "phone-healthy" makes every file arrive complete.
+/// One named "phone-slow" makes reading its list take long enough to try leaving a page meanwhile.
 /// </summary>
 public sealed class SimulatedPhone(ISettingsStore settings) : IDeviceMonitor, IMediaScanner, IFileTransferService
 {
     private const int FileCount = 90;
+
+    /// <summary>Fails on the first try, and works when the backup tries it again.</summary>
     private const string FailsOnce = "IMG_0013.JPG";
+
+    /// <summary>Always arrives empty, like an original that is only in iCloud.</summary>
+    private const string AlwaysEmpty = "IMG_0016.JPG";
+
+    /// <summary>Always arrives cut off.</summary>
+    private const string CutOff = "IMG_0018.JPG";
+
+    /// <summary>Arrives complete but smaller than listed, like a file that iOS converts.</summary>
+    private const string Converted = "IMG_0019.JPG";
+
+    /// <summary>Is another picture from the first scan after it was copied.</summary>
+    private const string EditedLater = "IMG_0021.JPG";
+
+    /// <summary>Has an edit file beside it.</summary>
+    private const string WithEditFile = "IMG_0022.JPG";
 
     private static readonly DeviceInfo Phone = new(
         "simulated-iphone", "Test iPhone", "iPhone 15", "18.1", 128L << 30, 81L << 30, true);
@@ -23,6 +42,7 @@ public sealed class SimulatedPhone(ISettingsStore settings) : IDeviceMonitor, IM
     private readonly Dictionary<string, (ScannedFile File, byte[] Bytes)> _files = CreateFiles();
     private bool _hasFailed;
     private bool _isConnected;
+    private bool _isStopped;
 
     /// <inheritdoc/>
     public event EventHandler<DeviceInfo>? DeviceConnected;
@@ -40,14 +60,13 @@ public sealed class SimulatedPhone(ISettingsStore settings) : IDeviceMonitor, IM
         }
 
         await settings.UpdateDeviceAsync(Phone.Udid, device => device.DestinationPath = Path.Combine(AppPaths.DataDirectory, "Simulated"));
-        await Task.Delay(1500, ct);
-        _isConnected = true;
-        DeviceConnected?.Invoke(this, Phone);
+        _ = Task.Run(FollowCableAsync, CancellationToken.None);
     }
 
     /// <inheritdoc/>
     public Task StopMonitoringAsync()
     {
+        _isStopped = true;
         _isConnected = false;
         DeviceDisconnected?.Invoke(this, Phone.Udid);
         return Task.CompletedTask;
@@ -59,28 +78,40 @@ public sealed class SimulatedPhone(ISettingsStore settings) : IDeviceMonitor, IM
     /// <inheritdoc/>
     public async IAsyncEnumerable<ScannedFile> ScanMediaFilesAsync(DeviceInfo device, [EnumeratorCancellation] CancellationToken ct = default)
     {
-        foreach (var (file, _) in _files.Values)
+        EditCopiedPhoto();
+        foreach (var file in _files.Values.Select(entry => entry.File).Where(file => file.MediaType != MediaType.EditFile).ToList())
         {
-            await Task.Delay(15, ct);
+            await Task.Delay(HasMark("phone-slow") ? 150 : 15, ct);
             yield return file;
         }
     }
 
     /// <inheritdoc/>
-    public Task<int> GetMediaCountAsync(DeviceInfo device, CancellationToken ct = default) => Task.FromResult(_files.Count);
+    public Task<int> GetMediaCountAsync(DeviceInfo device, CancellationToken ct = default) => Task.FromResult(FileCount);
 
     /// <inheritdoc/>
     public Task<bool> IsAccessibleAsync(DeviceInfo device) => Task.FromResult(_isConnected);
+
+    /// <inheritdoc/>
+    public IDisposable KeepConnected(string deviceUdid) => Stream.Null; // There is no connection to close.
+
+    /// <inheritdoc/>
+    public async Task<bool> ReconnectAsync(string deviceUdid, CancellationToken ct = default)
+    {
+        await Task.Delay(1000, ct);
+        return _isConnected;
+    }
 
     /// <inheritdoc/>
     public async Task<TransferResult> TransferFileAsync(
         string deviceUdid, string sourcePath, string destinationPath, IProgress<long>? progress = null, CancellationToken ct = default)
     {
         await Task.Delay(150, ct);
-        if (sourcePath.EndsWith(FailsOnce, StringComparison.Ordinal) && !_hasFailed)
+        bool isHealthy = HasMark("phone-healthy");
+        if (!isHealthy && sourcePath.EndsWith(FailsOnce, StringComparison.Ordinal) && !_hasFailed)
         {
             _hasFailed = true;
-            return new TransferResult(false, 0, "The device stopped sending this file (simulated).", TimeSpan.Zero);
+            return new TransferResult(false, 0, DeviceErrors.NotSent, TimeSpan.Zero);
         }
 
         if (!destinationPath.StartsWith(AppPaths.DataDirectory, StringComparison.OrdinalIgnoreCase))
@@ -89,6 +120,16 @@ public sealed class SimulatedPhone(ISettingsStore settings) : IDeviceMonitor, IM
         }
 
         byte[] bytes = _files[sourcePath].Bytes;
+        if (!isHealthy && sourcePath.EndsWith(AlwaysEmpty, StringComparison.Ordinal))
+        {
+            await Task.Delay(1000, ct);
+            bytes = [];
+        }
+        else if (!isHealthy && sourcePath.EndsWith(CutOff, StringComparison.Ordinal))
+        {
+            bytes = bytes[..(bytes.Length / 2)];
+        }
+
         Directory.CreateDirectory(Path.GetDirectoryName(destinationPath)!);
         await File.WriteAllBytesAsync(destinationPath, bytes, ct);
         progress?.Report(bytes.Length);
@@ -98,6 +139,27 @@ public sealed class SimulatedPhone(ISettingsStore settings) : IDeviceMonitor, IM
     /// <inheritdoc/>
     public void Dispose()
     {
+    }
+
+    private static bool HasMark(string name) => File.Exists(Path.Combine(AppPaths.DataDirectory, name));
+
+    private async Task FollowCableAsync()
+    {
+        while (!_isStopped)
+        {
+            await Task.Delay(1500);
+            bool isPlugged = !HasMark("phone-away");
+            if (isPlugged && !_isConnected)
+            {
+                _isConnected = true;
+                DeviceConnected?.Invoke(this, Phone);
+            }
+            else if (!isPlugged && _isConnected)
+            {
+                _isConnected = false;
+                DeviceDisconnected?.Invoke(this, Phone.Udid);
+            }
+        }
     }
 
     private static Dictionary<string, (ScannedFile File, byte[] Bytes)> CreateFiles()
@@ -111,10 +173,37 @@ public sealed class SimulatedPhone(ISettingsStore settings) : IDeviceMonitor, IM
             byte[] bytes = extension is ".MOV" or ".DNG" ? new byte[random.Next(500_000, 4_000_000)] : CreateImage(i, extension);
             var date = DateTime.Today.AddDays(-(FileCount - i) * 5).AddHours(random.Next(8, 21)).AddMinutes(random.Next(60));
             string path = $@"\Internal Storage\DCIM\100APPLE\{name}";
-            files[path] = (new ScannedFile(path, name, bytes.Length, date, date, MediaTypeHelper.DetermineMediaType(name)), bytes);
+            long listedSize = name == Converted ? bytes.Length * 2 : bytes.Length;
+            var file = new ScannedFile(path, name, listedSize, date, date, MediaTypeHelper.DetermineMediaType(name));
+            if (name == WithEditFile)
+            {
+                byte[] edits = "<plist version=\"1.0\"><dict><key>adjustmentFormatIdentifier</key><string>com.apple.photo</string></dict></plist>"u8.ToArray();
+                string editPath = Path.ChangeExtension(path, ".AAE");
+                var edit = new ScannedFile(editPath, Path.GetFileName(editPath), edits.Length, date, date, MediaType.EditFile);
+                files[editPath] = (edit, edits);
+                file = file with { EditFiles = [edit] };
+            }
+
+            files[path] = (file, bytes);
         }
 
         return files;
+    }
+
+    /// <summary>
+    /// Changes one photo once its first version is in the backup folder, also after a restart.
+    /// </summary>
+    private void EditCopiedPhoto()
+    {
+        string folder = settings.Resolve(Phone.Udid).DestinationPath;
+        if (!Directory.Exists(folder) || !Directory.EnumerateFiles(folder, EditedLater, SearchOption.AllDirectories).Any())
+        {
+            return;
+        }
+
+        string path = _files.Keys.First(key => key.EndsWith(EditedLater, StringComparison.Ordinal));
+        byte[] edited = CreateImage(2100, ".JPG");
+        _files[path] = (_files[path].File with { FileSize = edited.Length }, edited);
     }
 
     private static byte[] CreateImage(int number, string extension)

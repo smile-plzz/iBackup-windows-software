@@ -13,7 +13,7 @@
 - **Testing**: xUnit in `src/iBackup.Core.Tests`.
 
 ## Architecture & Invariants
-- **Non-destructive**: Never overwrite destination files (append collision suffixes `-1`, `-2`, etc.) and never modify/delete device originals.
+- **Non-destructive**: Never overwrite destination files. A new version of the same photo replaces the old one, which goes to the Recycle Bin. Other name collisions get `-1`, `-2`, etc. Never modify or delete device originals.
 - **Incremental Manifest**: SQLite `manifest.db` tracks file fingerprints (`device_udid`, `file_name`, `file_size`, `creation_date`) and SHA-256 hashes.
 - **One source of settings**: `SettingsStore` holds app-wide preferences and per-device overrides. The database is copied before any migration.
 - **Thread Safety**: All WPD / COM / network blocking operations run off the UI thread via `Task.Run` with responsive cancellation tokens.

@@ -238,6 +238,7 @@ public sealed partial class SettingsStore : ISettingsStore
             value.DestinationPath = AppPaths.DefaultDestination;
         }
 
+        value.SecondCopyPath = string.IsNullOrWhiteSpace(value.SecondCopyPath) ? null : value.SecondCopyPath.Trim();
         if (value.WirelessPort is < 1024 or > 65535)
         {
             value.WirelessPort = 52424;

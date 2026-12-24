@@ -30,14 +30,14 @@ public sealed partial class PreviewGroup(string name, Func<ScannedFile, bool> co
 /// <param name="File">The file.</param>
 public sealed record PreviewRow(ScannedFile File)
 {
-    /// <summary>Gets the capture date.</summary>
-    public string Date => File.HasKnownDate ? File.CreationDate.ToString("g") : "Unknown date";
+    /// <summary>Gets the type and the capture date.</summary>
+    public string Details => $"{Format.Type(File.MediaType)}, {(File.HasKnownDate ? File.CreationDate.ToString("g") : "unknown date")}";
 
     /// <summary>Gets the size.</summary>
     public string Size => Format.Size(File.FileSize);
 
-    /// <summary>Gets the type.</summary>
-    public string Type => Format.Type(File.MediaType);
+    /// <summary>Gets the text for screen readers.</summary>
+    public string AccessibleName => $"{File.FileName}, {Details}, {Size}";
 }
 
 /// <summary>
@@ -196,10 +196,11 @@ public sealed partial class PreviewViewModel : ObservableObject
         long size = _selection.Sum(file => file.FileSize);
         Rows = _selection.Select(file => new PreviewRow(file)).ToList();
         CanCopy = _selection.Count > 0;
-        Summary = _selection.Count == 0 ? "Nothing selected" : $"{Format.Files(_selection.Count)}, {Format.Size(size)}";
-
         int saved = _items.Count(item => item.AlreadyBackedUp);
+        Summary = _selection.Count > 0 ? $"{Format.Files(_selection.Count)}, {Format.Size(size)}"
+            : saved > 0 && saved == _items.Count ? "Nothing new to copy"
+            : "Nothing selected";
         string space = BackupEngine.GetFreeSpace(_settings.DestinationPath) is { } free ? $" {Format.Size(free)} free on the backup drive." : string.Empty;
-        Note = (saved > 0 ? $"{Format.Files(saved)} already backed up and not listed.{space}" : space).Trim();
+        Note = (saved > 0 ? $"{Format.Files(saved)} backed up before and not listed.{space}" : space).Trim();
     }
 }

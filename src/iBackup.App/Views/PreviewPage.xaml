@@ -14,7 +14,8 @@
         <StackPanel Style="{StaticResource PageBodyStyle}" Visibility="{x:Bind h:Show.IfNot(ViewModel.IsReady), Mode=OneWay}">
             <TextBlock Text="Choose what to copy" Style="{StaticResource PageTitleStyle}" />
             <InfoBar IsOpen="{x:Bind h:Show.HasText(ViewModel.Error), Mode=OneWay}" IsClosable="False" Severity="Error"
-                     Title="The device could not be read" Message="{x:Bind ViewModel.Error, Mode=OneWay}" />
+                     Visibility="{x:Bind h:Show.IfText(ViewModel.Error), Mode=OneWay}"
+                     Title="The iPhone could not be read" Message="{x:Bind ViewModel.Error, Mode=OneWay}" />
             <Border Style="{StaticResource SurfaceCardStyle}" Visibility="{x:Bind h:Show.If(ViewModel.IsScanning), Mode=OneWay}">
                 <StackPanel Spacing="12">
                     <TextBlock Text="{x:Bind ViewModel.ScanText, Mode=OneWay}" />
@@ -65,23 +66,22 @@
             </ListView.Header>
             <ListView.ItemTemplate>
                 <DataTemplate x:DataType="vm:PreviewRow">
-                    <Grid ColumnSpacing="16" Padding="0,6">
+                    <Grid ColumnSpacing="16" Padding="0,6" AutomationProperties.Name="{x:Bind AccessibleName}">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="90" />
-                            <ColumnDefinition Width="150" />
-                            <ColumnDefinition Width="80" />
+                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock Text="{x:Bind File.FileName}" TextTrimming="CharacterEllipsis" />
-                        <TextBlock Grid.Column="1" Text="{x:Bind Type}" Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="2" Text="{x:Bind Date}" Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
-                        <TextBlock Grid.Column="3" Text="{x:Bind Size}" Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" HorizontalAlignment="Right" />
+                        <StackPanel>
+                            <TextBlock Text="{x:Bind File.FileName}" TextTrimming="CharacterEllipsis" />
+                            <TextBlock Text="{x:Bind Details}" Style="{StaticResource CaptionStyle}" />
+                        </StackPanel>
+                        <TextBlock Grid.Column="1" Text="{x:Bind Size}" Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
                     </Grid>
                 </DataTemplate>
             </ListView.ItemTemplate>
         </ListView>
 
-        <Border Grid.Row="1" Padding="32,14" Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}"
+        <Border Grid.Row="1" Padding="{StaticResource FooterPadding}" Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0"
                 Visibility="{x:Bind h:Show.If(ViewModel.IsReady), Mode=OneWay}">
             <Grid MaxWidth="880" ColumnSpacing="16">

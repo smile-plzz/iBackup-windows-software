@@ -5,51 +5,14 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
 <title>iBackup</title>
-<style>
-  :root {
-    --page: #f3f4f7; --card: #ffffff; --text: #14181f; --quiet: #5a6372; --line: #dfe3ea;
-    --accent: #0a5fd0; --on-accent: #ffffff; --good: #0b7a45; --bad: #b3261e;
-  }
-  @media (prefers-color-scheme: dark) {
-    :root {
-      --page: #101216; --card: #1b1e24; --text: #f1f3f6; --quiet: #a3acba; --line: #31363f;
-      --accent: #74b2ff; --on-accent: #0b1a2e; --good: #62d39a; --bad: #ff9d94;
-    }
-  }
-  * { box-sizing: border-box; }
-  [hidden] { display: none !important; }
-  body {
-    margin: 0; background: var(--page); color: var(--text);
-    font: 17px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-    padding: max(24px, env(safe-area-inset-top)) 16px max(24px, env(safe-area-inset-bottom));
-  }
-  main { max-width: 460px; margin: 0 auto; }
-  h1 { font-size: 28px; line-height: 1.2; margin: 8px 0 6px; }
-  p { margin: 0 0 16px; }
-  .quiet { color: var(--quiet); font-size: 15px; }
-  section { background: var(--card); border: 1px solid var(--line); border-radius: 18px; padding: 20px; margin-top: 18px; }
-  button, .button {
-    display: block; width: 100%; min-height: 52px; padding: 14px 18px; border: 0; border-radius: 13px;
-    background: var(--accent); color: var(--on-accent); font: inherit; font-weight: 600; text-align: center; cursor: pointer;
-  }
-  .second { background: transparent; color: var(--accent); border: 1px solid var(--line); margin-top: 10px; }
-  input[type=file] { position: absolute; opacity: 0; width: 1px; height: 1px; }
-  input[type=file]:focus-visible + .button, button:focus-visible, #pin:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; }
-  label.field { display: block; font-weight: 600; margin-bottom: 8px; }
-  #pin {
-    width: 100%; padding: 13px; margin-bottom: 12px; border-radius: 13px; border: 1px solid var(--line);
-    background: var(--page); color: var(--text); font: 600 24px/1.2 ui-monospace, Menlo, monospace; letter-spacing: .2em; text-align: center;
-  }
-  progress { width: 100%; height: 10px; accent-color: var(--accent); }
-  .row { display: flex; justify-content: space-between; gap: 12px; font-variant-numeric: tabular-nums; }
-  .file { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .error { color: var(--bad); }
-  .good { color: var(--good); }
-  ul { margin: 0 0 16px; padding-left: 20px; }
-</style>
+<link rel="stylesheet" href="/page.css">
 </head>
 <body>
 <main>
+  <nav class="switch" aria-label="Direction">
+    <a href="/" aria-current="page">Send to PC</a>
+    <a href="/get">Get from PC</a>
+  </nav>
   <h1>Send photos to your PC</h1>
   <p class="quiet">Files travel over your Wi-Fi, straight to the backup folder.</p>
 
@@ -82,24 +45,16 @@
     <button id="more" class="second" type="button">Send more</button>
   </section>
 </main>
+<script src="/page.js"></script>
 <script>
 (() => {
   'use strict';
-  const $ = id => document.getElementById(id);
-  const store = {
-    get(k) { try { return localStorage.getItem(k); } catch { return null; } },
-    set(k, v) { try { localStorage.setItem(k, v); } catch { /* Private browsing can block storage. */ } }
-  };
-
+  const { $, store } = iBackup;
   let client = store.get('ibackup-client');
   if (!/^[a-z0-9]{8,32}$/.test(client || '')) {
     client = Array.from(crypto.getRandomValues(new Uint8Array(10)), b => b.toString(16).padStart(2, '0')).join('');
     store.set('ibackup-client', client);
   }
-
-  const query = new URLSearchParams(location.search);
-  let key = query.get('k') || store.get('ibackup-key') || '';
-  if (query.has('k')) history.replaceState(null, '', '/');
 
   let failed = [];
   let stopped = false;
@@ -107,37 +62,12 @@
 
   function show(...ids) {
     for (const id of ['pairing', 'choose', 'sending', 'result']) $(id).hidden = !ids.includes(id);
+
+    // Leaving the page would cut off the upload.
+    document.querySelector('.switch').hidden = ids.includes('sending');
   }
 
-  async function connect() {
-    if (key) {
-      try {
-        const response = await fetch('/api/status', { headers: { 'X-iBackup-Key': key } });
-        if (response.ok) { store.set('ibackup-key', key); show('choose'); return; }
-      } catch { /* Ask for the PIN below. */ }
-    }
-    key = '';
-    show('pairing');
-  }
-
-  $('pairForm').addEventListener('submit', async event => {
-    event.preventDefault();
-    $('pairError').hidden = true;
-    try {
-      const response = await fetch('/api/pair', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin: $('pin').value.trim() })
-      });
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.error);
-      key = body.key;
-      await connect();
-    } catch (error) {
-      $('pairError').textContent = error.message || 'The PC did not answer.';
-      $('pairError').hidden = false;
-    }
-  });
+  const connect = () => iBackup.connect(() => show('choose'), () => show('pairing'));
 
   async function signature(file) {
     let hash = 2166136261;
@@ -156,7 +86,7 @@
   async function alreadySaved(file) {
     const parameters = describe(file);
     parameters.set('sig', await signature(file));
-    const response = await fetch('/api/check?' + parameters, { headers: { 'X-iBackup-Key': key } });
+    const response = await fetch('/api/check?' + parameters, { headers: iBackup.headers() });
     return response.ok && (await response.json()).exists;
   }
 
@@ -164,7 +94,7 @@
     return new Promise((resolve, reject) => {
       request = new XMLHttpRequest();
       request.open('POST', '/api/upload?' + describe(file));
-      request.setRequestHeader('X-iBackup-Key', key);
+      request.setRequestHeader('X-iBackup-Key', iBackup.headers()['X-iBackup-Key']);
       request.setRequestHeader('Content-Type', 'application/octet-stream');
       request.upload.onprogress = event => onProgress(event.loaded);
       request.onload = () => {
@@ -209,7 +139,7 @@
       update(doneBytes);
     }
 
-    fetch('/api/finish?' + new URLSearchParams({ client }), { method: 'POST', headers: { 'X-iBackup-Key': key } }).catch(() => {});
+    fetch('/api/finish?' + new URLSearchParams({ client }), { method: 'POST', headers: iBackup.headers() }).catch(() => {});
 
     const title = $('resultTitle');
     title.textContent = failed.length ? 'Some files were not saved' : 'All done';

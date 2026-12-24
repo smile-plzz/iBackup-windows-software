@@ -25,12 +25,15 @@ public sealed partial class SessionPage : Page
     /// <inheritdoc/>
     protected override async void OnNavigatedTo(NavigationEventArgs e) => await ViewModel.LoadAsync((int)e.Parameter);
 
+    /// <inheritdoc/>
+    protected override void OnNavigatedFrom(NavigationEventArgs e) => ViewModel.Close();
+
     private void File_Click(object sender, ItemClickEventArgs e) => FileDialogs.ShowInFolder(((BackupFileRecord)e.ClickedItem).DestPath);
 
     private void Retry_Click(object sender, RoutedEventArgs e)
     {
         _ = ViewModel.RetryAsync();
-        App.MainWindow?.NavigateTo("home");
+        App.MainWindow?.NavigateToAsync("home");
     }
 
     private async void Export_Click(object sender, RoutedEventArgs e) =>

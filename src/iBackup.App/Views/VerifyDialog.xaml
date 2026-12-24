@@ -9,6 +9,26 @@
         <TextBlock x:Name="StatusText" Text="Reading the list of files" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
         <ProgressBar x:Name="Progress" IsIndeterminate="True" AutomationProperties.Name="Verification progress" />
         <TextBlock x:Name="DetailText" TextWrapping="Wrap" Visibility="Collapsed" />
-        <ListView x:Name="ProblemList" MaxHeight="220" SelectionMode="None" Visibility="Collapsed" AutomationProperties.Name="Files with problems" />
+        <ListView x:Name="ProblemList" MaxHeight="180" SelectionMode="None" Visibility="Collapsed" AutomationProperties.Name="Files with problems">
+            <ListView.ItemTemplate>
+                <DataTemplate>
+                    <TextBlock Text="{Binding}" TextWrapping="Wrap" Margin="0,6" />
+                </DataTemplate>
+            </ListView.ItemTemplate>
+        </ListView>
+        <StackPanel x:Name="MissingPanel" Spacing="8" Visibility="Collapsed">
+            <TextBlock Text="Files that are missing" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+            <TextBlock Text="If you moved them, choose Find moved files. If not, the next backup can copy them again." TextWrapping="Wrap" />
+        </StackPanel>
+        <StackPanel x:Name="UnavailablePanel" Spacing="8" Visibility="Collapsed">
+            <TextBlock x:Name="UnavailableTitle" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+            <TextBlock x:Name="UnavailableText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+            <Button x:Name="UnavailableButton" Click="OnCopyUnavailable" />
+        </StackPanel>
+        <StackPanel x:Name="ChangedPanel" Spacing="8" Visibility="Collapsed">
+            <TextBlock x:Name="ChangedTitle" Style="{StaticResource BodyStrongTextBlockStyle}" TextWrapping="Wrap" />
+            <TextBlock x:Name="ChangedText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+            <Button x:Name="ChangedButton" Click="OnCopyChanged" />
+        </StackPanel>
     </StackPanel>
 </ContentDialog>

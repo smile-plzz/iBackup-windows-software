@@ -8,7 +8,7 @@
         <MicaBackdrop />
     </Window.SystemBackdrop>
 
-    <Grid x:Name="Root" KeyboardAcceleratorPlacementMode="Hidden">
+    <Grid x:Name="Root" KeyboardAcceleratorPlacementMode="Hidden" AllowDrop="True" DragEnter="Root_DragEnter">
         <Grid.RowDefinitions>
             <RowDefinition Height="40" />
             <RowDefinition Height="*" />
@@ -27,7 +27,8 @@
             CompactModeThresholdWidth="0"
             ExpandedModeThresholdWidth="1000"
             IsSettingsVisible="False"
-            IsBackButtonVisible="Collapsed"
+            IsBackButtonVisible="Visible"
+            IsBackEnabled="False"
             BackRequested="NavView_BackRequested"
             ItemInvoked="NavView_ItemInvoked">
             <NavigationView.MenuItems>
@@ -37,8 +38,8 @@
                 <NavigationViewItem Content="Library" Tag="library" ToolTipService.ToolTip="Library (Ctrl+2)">
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE8B9;" /></NavigationViewItem.Icon>
                 </NavigationViewItem>
-                <NavigationViewItem Content="Wi-Fi" Tag="wireless" ToolTipService.ToolTip="Wi-Fi (Ctrl+3)">
-                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE701;" /></NavigationViewItem.Icon>
+                <NavigationViewItem Content="Transfer" Tag="transfer" ToolTipService.ToolTip="Transfer (Ctrl+3)">
+                    <NavigationViewItem.Icon><FontIcon Glyph="&#xE8AB;" /></NavigationViewItem.Icon>
                 </NavigationViewItem>
                 <NavigationViewItem Content="History" Tag="history" ToolTipService.ToolTip="History (Ctrl+4)">
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE81C;" /></NavigationViewItem.Icon>
@@ -49,7 +50,20 @@
                     <NavigationViewItem.Icon><FontIcon Glyph="&#xE713;" /></NavigationViewItem.Icon>
                 </NavigationViewItem>
             </NavigationView.FooterMenuItems>
-            <Frame x:Name="ContentFrame" Navigated="ContentFrame_Navigated" />
+            <Frame x:Name="ContentFrame" Navigating="ContentFrame_Navigating" Navigated="ContentFrame_Navigated" />
         </NavigationView>
+
+        <!-- Shown while files are dragged over the window. It covers everything, so it is the only place that takes the drop. -->
+        <Grid x:Name="DropHint" Grid.RowSpan="2" Visibility="Collapsed" AllowDrop="True" Background="{ThemeResource SolidBackgroundFillColorBaseBrush}"
+              DragOver="DropHint_DragOver" DragLeave="DropHint_DragLeave" Drop="DropHint_Drop">
+            <Border Margin="16,48,16,16" CornerRadius="12" BorderThickness="2" BorderBrush="{ThemeResource AccentFillColorDefaultBrush}" IsHitTestVisible="False">
+                <StackPanel Spacing="12" HorizontalAlignment="Center" VerticalAlignment="Center" Padding="24">
+                    <FontIcon Glyph="&#xE898;" FontSize="40" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                    <TextBlock Text="Drop to send to your iPhone" Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap" TextAlignment="Center" />
+                    <TextBlock Text="Photos, videos, or folders" Style="{StaticResource BodyTextBlockStyle}" TextWrapping="Wrap" TextAlignment="Center"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                </StackPanel>
+            </Border>
+        </Grid>
     </Grid>
 </Window>

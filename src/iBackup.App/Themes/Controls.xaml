@@ -3,7 +3,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:iBackup.App.Controls">
 
-    <!-- CardPadding, PageMargin, and RowPadding come from AppearanceService, which reloads this file when the density changes. -->
+    <!-- CardPadding, PageMargin, PageSpacing, FooterPadding, and RowPadding come from AppearanceService, which reloads this file when the density changes. -->
     <Style x:Key="SurfaceCardStyle" TargetType="Border">
         <Setter Property="Background" Value="{ThemeResource CardBackgroundFillColorDefaultBrush}" />
         <Setter Property="BorderBrush" Value="{ThemeResource CardStrokeColorDefaultBrush}" />

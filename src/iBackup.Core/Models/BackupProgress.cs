@@ -27,6 +27,11 @@ public record BackupProgress(
     public bool IsScanning { get; init; }
 
     /// <summary>
+    /// Gets whether files that failed earlier in this backup are being tried again.
+    /// </summary>
+    public bool IsRetrying { get; init; }
+
+    /// <summary>
     /// Gets the completion percentage (0.0 to 100.0) based on bytes or processed file count.
     /// </summary>
     public double PercentComplete

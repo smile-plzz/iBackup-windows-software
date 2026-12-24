@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<title>iBackup</title>
+<link rel="stylesheet" href="/page.css">
+<style>
+  .item {
+    display: flex; align-items: center; gap: 14px; min-height: 0; padding: 10px 0; border-radius: 0;
+    border-top: 1px solid var(--line); background: none; color: var(--text); font-weight: 400; text-align: left;
+  }
+  .item:first-child { border-top: 0; }
+  .item > span:last-child { min-width: 0; flex: 1; }
+  .item .file, .item .quiet { display: block; }
+  .thumb { flex: none; display: grid; place-items: center; width: 60px; height: 60px; border-radius: 10px; overflow: hidden; background: var(--page); color: var(--quiet); font-size: 12px; font-weight: 600; }
+  .thumb img { width: 100%; height: 100%; object-fit: cover; }
+  #photo { display: block; max-width: 100%; max-height: 62vh; margin: 0 auto 14px; border-radius: 10px; -webkit-touch-callout: default; }
+  #viewTitle { margin: 0 0 12px; font-size: 17px; overflow-wrap: anywhere; }
+  .pair { display: flex; gap: 10px; }
+  button:disabled { opacity: .45; cursor: default; }
+  ol { margin: 0 0 16px; padding-left: 22px; }
+</style>
+</head>
+<body>
+<main>
+  <nav class="switch" aria-label="Direction">
+    <a href="/">Send to PC</a>
+    <a href="/get" aria-current="page">Get from PC</a>
+  </nav>
+  <h1>Get photos from your PC</h1>
+  <p class="quiet">Files travel over your Wi-Fi, straight from the PC.</p>
+  <p id="offline" class="error" role="alert" hidden>The PC is not answering. Check that iBackup is open and Wi-Fi is on.</p>
+
+  <section id="pairing" hidden>
+    <form id="pairForm">
+      <label class="field" for="pin">PIN shown in iBackup</label>
+      <input id="pin" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required>
+      <p id="pairError" class="error" role="alert" hidden></p>
+      <button type="submit">Connect</button>
+    </form>
+  </section>
+
+  <div id="list" hidden>
+    <section id="empty">
+      <strong>Nothing here yet</strong>
+      <p class="quiet" style="margin: 6px 0 0">Drop photos or videos on iBackup on your PC. They appear here by themselves.</p>
+    </section>
+
+    <section id="saveAll" hidden>
+      <button id="save" type="button"></button>
+      <progress id="saveBar" max="100" value="0" aria-label="Getting files" style="margin-top: 14px" hidden></progress>
+      <p id="saveText" class="quiet" role="status" style="margin: 12px 0 0"></p>
+    </section>
+
+    <section id="offer" hidden>
+      <strong>Save everything at once</strong>
+      <p class="quiet" style="margin: 6px 0 14px">Safari will say the connection is not private, because your PC made its own certificate. Tap Show Details, then visit this website. If that does not work, come back here and save files one at a time.</p>
+      <a id="offerLink" class="button second">Open one-tap saving</a>
+    </section>
+
+    <p id="hint" class="quiet" style="margin: 18px 0 0">Tap a file to save it.</p>
+    <section id="items" aria-label="Files from your PC"></section>
+  </div>
+
+  <section id="viewer" hidden>
+    <h2 id="viewTitle"></h2>
+    <img id="photo" alt="">
+    <p id="viewProblem" class="error" role="alert"></p>
+    <div id="viewHelp"></div>
+    <button id="viewSave" type="button">Save to Photos</button>
+    <button id="viewDownload" type="button">Download</button>
+    <div class="pair">
+      <button id="previous" class="second" type="button">Previous</button>
+      <button id="next" class="second" type="button">Next</button>
+    </div>
+    <button id="close" class="second" type="button">All files</button>
+  </section>
+</main>
+<script src="/page.js"></script>
+<script>
+(() => {
+  'use strict';
+  const { $, headers } = iBackup;
+
+  // Safari keeps shared files in memory, so a batch stays small and long videos are downloaded instead.
+  const BATCH_FILES = 20;
+  const BATCH_BYTES = 150 * 1024 * 1024;
+  const POLL = 3000;
+
+  let items = [];
+  let shown = '';
+  let current = null;
+  let view = '';
+  let batch = null;
+  let busy = false;
+  let timer = 0;
+
+  // Items handed to the share sheet stay off the next batch, also after a reload.
+  const shared = new Set((() => { try { return JSON.parse(sessionStorage.getItem('ibackup-shared')) || []; } catch { return []; } })());
+  function remember(files) {
+    for (const file of files) shared.add(file.id);
+    try { sessionStorage.setItem('ibackup-shared', JSON.stringify([...shared])); } catch { /* Private browsing can block storage. */ }
+  }
+
+  const isPhoto = item => item.type.startsWith('image/') && item.type !== 'image/x-adobe-dng';
+  const isVideo = item => item.type.startsWith('video/');
+  const kind = item => isVideo(item) ? 'Video' : isPhoto(item) ? 'Photo' : 'RAW photo';
+  const media = item => '/media/' + item.id;
+  const count = n => n === 1 ? '1 item' : n + ' items';
+  function size(bytes) {
+    const units = ['B', 'KB', 'MB', 'GB'];
+    let i = 0;
+    while (bytes >= 1000 && i < 3) { bytes /= 1024; i++; }
+    return bytes.toFixed(i > 1 ? 1 : 0) + ' ' + units[i];
+  }
+
+  // The share sheet takes files only on a secure page, and not every type.
+  function canShare(item) {
+    if (!window.isSecureContext || !navigator.canShare || item.problem || item.size > BATCH_BYTES) return false;
+    try { return navigator.canShare({ files: [new File(['x'], item.name, { type: item.type })] }); } catch { return false; }
+  }
+
+  function show(id) {
+    view = id;
+    for (const part of ['pairing', 'list', 'viewer']) $(part).hidden = part !== id;
+  }
+
+  function nextBatch() {
+    const files = [];
+    let bytes = 0;
+    for (const item of items) {
+      if (shared.has(item.id) || !canShare(item)) continue;
+      if (files.length === BATCH_FILES || bytes + item.size > BATCH_BYTES) break;
+      files.push(item);
+      bytes += item.size;
+    }
+    return files;
+  }
+
+  function row(item) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'item';
+    const thumb = document.createElement('span');
+    thumb.className = 'thumb';
+    const image = new Image();
+    image.loading = 'lazy';
+    image.alt = '';
+    image.onerror = () => { thumb.textContent = item.name.split('.').pop().toUpperCase(); };
+    image.src = media(item) + '/thumbnail';
+    thumb.append(image);
+    const text = document.createElement('span');
+    const name = document.createElement('span');
+    name.className = 'file';
+    name.textContent = item.name;
+    const detail = document.createElement('span');
+    detail.className = item.problem ? 'quiet error' : 'quiet';
+    detail.textContent = item.problem || `${kind(item)}, ${size(item.size)}`;
+    text.append(name, detail);
+    button.append(thumb, text);
+    button.addEventListener('click', () => open(item, true));
+    return button;
+  }
+
+  function render() {
+    $('items').replaceChildren(...items.map(row));
+    $('items').hidden = $('hint').hidden = !items.length;
+    $('empty').hidden = !!items.length;
+    renderSave();
+  }
+
+  function renderSave(message) {
+    if (busy) return;
+    const any = items.some(canShare);
+    const files = batch ? batch.items : nextBatch();
+    $('saveAll').hidden = !any;
+    $('saveBar').hidden = true;
+    $('save').hidden = !files.length;
+    $('save').textContent = batch ? `Open the share sheet for ${count(files.length)}` : `Save ${count(files.length)} to Photos`;
+    const left = items.filter(item => !shared.has(item.id) && canShare(item)).length - files.length;
+    const large = items.filter(item => isVideo(item) && !item.problem && item.size > BATCH_BYTES).length;
+    $('saveText').textContent = message || [
+      files.length ? `In the share sheet, choose ${files.length === 1 ? (isVideo(files[0]) ? 'Save Video' : 'Save Image') : `Save ${files.length} Items or Images`}.` : 'Everything was handed to the share sheet. Tap a file to save it again.',
+      left > 0 ? `${count(left)} more after this.` : '',
+      large ? 'Tap a large video below to download it.' : ''
+    ].filter(Boolean).join(' ');
+  }
+
+  async function getFiles(list, onProgress) {
+    const total = list.reduce((sum, item) => sum + item.size, 0) || 1;
+    let received = 0;
+    const files = [];
+    for (const item of list) {
+      const response = await fetch(media(item) + '?download=1', { headers: headers() });
+      if (!response.ok) throw new Error(`${item.name}: ${await response.text()}`);
+      files.push(new File([await response.blob()], item.name, { type: item.type, lastModified: item.modified }));
+      received += item.size;
+      onProgress(received / total * 100);
+    }
+    return files;
+  }
+
+  // Safari opens the share sheet only shortly after a tap. A slow batch therefore waits for a second tap.
+  async function share(ready) {
+    try {
+      await navigator.share({ files: ready.files });
+      remember(ready.items);
+      return 'done';
+    } catch (error) {
+      return error.name === 'AbortError' ? 'closed' : error.name === 'NotAllowedError' ? 'tap' : 'failed';
+    }
+  }
+
+  async function saveBatch() {
+    if (busy) return;
+    let message;
+    try {
+      if (!batch) {
+        const list = nextBatch();
+        busy = true;
+        $('save').disabled = true;
+        $('saveBar').value = 0;
+        $('saveBar').hidden = false;
+        $('saveText').textContent = `Getting ${count(list.length)}. Keep this page open.`;
+        batch = { items: list, files: await getFiles(list, percent => { $('saveBar').value = percent; }) };
+        busy = false;
+      }
+      const result = await share(batch);
+      if (result === 'done') batch = null;
+      if (result === 'tap') message = 'Ready. Tap once more to open the share sheet.';
+      if (result === 'failed') {
+        remember(batch.items);
+        batch = null;
+        message = 'The share sheet did not take these files. Tap each one below to save it.';
+      }
+    } catch (error) {
+      batch = null;
+      message = error instanceof TypeError ? 'The connection to the PC was lost. Try again.' : error.message;
+      refresh();
+    } finally {
+      busy = false;
+      $('save').disabled = false;
+      renderSave(message);
+    }
+  }
+
+  function steps(...lines) {
+    const list = document.createElement('ol');
+    list.append(...lines.map(line => Object.assign(document.createElement('li'), { textContent: line })));
+    return list;
+  }
+
+  function open(item, isNew) {
+    if (isNew) history.pushState({ item: item.id }, '');
+    current = { item, file: null };
+    const index = items.indexOf(item);
+    $('viewTitle').textContent = item.name;
+    $('previous').disabled = index <= 0;
+    $('next').disabled = index >= items.length - 1;
+    showProblem(item.problem);
+    show('viewer');
+    scrollTo(0, 0);
+  }
+
+  function showProblem(problem, photoFailed) {
+    const { item } = current;
+    const photo = isPhoto(item) && !problem && !photoFailed;
+    const shareable = canShare(item);
+    $('viewProblem').textContent = problem || '';
+    $('viewProblem').hidden = !problem;
+    $('photo').hidden = !photo;
+    $('photo').alt = item.name;
+    if (photo) $('photo').src = media(item); else $('photo').removeAttribute('src');
+    $('viewSave').hidden = !shareable || !!problem;
+    $('viewSave').textContent = 'Save to Photos';
+    $('viewDownload').hidden = !!problem;
+    $('viewDownload').className = photo || shareable ? 'second' : '';
+
+    const verb = isVideo(item) ? 'Save Video' : 'Save Image';
+    const help = $('viewHelp');
+    help.replaceChildren();
+    if (problem) return;
+    const text = document.createElement('p');
+    if (shareable) {
+      text.textContent = `Tap Save to Photos, then choose ${verb}.`;
+      help.append(text);
+    } else if (photo) {
+      text.textContent = 'Press and hold the photo, then tap Save to Photos.';
+      help.append(text);
+    } else {
+      help.append(steps('Tap Download.', 'Open the Files app, then Downloads.', `Open the file, tap Share, then ${verb}.`));
+      if (isVideo(item)) {
+        text.className = 'quiet';
+        text.textContent = 'If Save Video is missing, iPhone cannot use the format of this video.';
+        help.append(text);
+      }
+    }
+  }
+
+  // Asks the PC first, so a file that is gone gives a message here and not a broken download.
+  async function check() {
+    const { item } = current;
+    if (!await refresh()) return false;
+    const now = items.find(other => other.id === item.id);
+    const problem = now ? now.problem : 'The PC no longer offers this file.';
+    if (current && current.item === item && problem) showProblem(problem);
+    return !problem;
+  }
+
+  $('photo').addEventListener('error', async () => {
+    const opened = current;
+    if (!$('photo').getAttribute('src')) return;
+    if (await check() && current === opened) showProblem(null, true);
+  });
+  $('viewDownload').addEventListener('click', async () => {
+    const { item } = current;
+    if (await check()) location.href = media(item) + '?download=1';
+  });
+  $('viewSave').addEventListener('click', async () => {
+    const opened = current;
+    const button = $('viewSave');
+    button.disabled = true;
+    try {
+      if (!opened.file) {
+        button.textContent = 'Getting the file';
+        opened.file = await getFiles([opened.item], percent => {});
+      }
+      const result = await share({ items: [opened.item], files: opened.file });
+      if (current !== opened) return;
+      button.textContent = result === 'tap' ? 'Ready. Tap again' : 'Save to Photos';
+      if (result === 'failed') button.hidden = true;
+      renderSave();
+    } catch {
+      if (current === opened) { button.textContent = 'Save to Photos'; await check(); }
+    } finally {
+      button.disabled = false;
+    }
+  });
+  function step(by) {
+    const index = items.findIndex(item => item.id === current.item.id);
+    const item = items[index < 0 ? 0 : index + by];
+    if (!item) return;
+    history.replaceState({ item: item.id }, '');
+    open(item, false);
+  }
+  $('previous').addEventListener('click', () => step(-1));
+  $('next').addEventListener('click', () => step(1));
+  $('close').addEventListener('click', () => history.back());
+  addEventListener('popstate', event => {
+    const item = event.state && items.find(other => other.id === event.state.item);
+    if (item) { open(item, false); return; }
+    current = null;
+    if (view === 'viewer') show('list');
+  });
+  $('save').addEventListener('click', saveBatch);
+
+  // Returns false when the PC did not answer.
+  async function refresh() {
+    let response;
+    try {
+      response = await fetch('/api/items', { headers: headers() });
+    } catch {
+      $('offline').hidden = false;
+      return false;
+    }
+    $('offline').hidden = true;
+    if (response.status === 401) { start(); return false; }
+    if (!response.ok) return false;
+    const text = await response.text();
+    if (text === shown) return true;
+    shown = text;
+    const body = JSON.parse(text);
+    items = body.items;
+    if (batch && !batch.items.every(item => items.some(other => other.id === item.id))) batch = null;
+    $('offer').hidden = window.isSecureContext || !body.oneTap || !items.length;
+    $('offerLink').href = `${body.oneTap}/get?k=${headers()['X-iBackup-Key']}`;
+    render();
+    return true;
+  }
+
+  // Waits for each answer, and rests while the page is in the background.
+  function poll() {
+    clearTimeout(timer);
+    timer = setTimeout(async () => {
+      if (!document.hidden && view !== 'pairing') await refresh();
+      if (view !== 'pairing') poll();
+    }, POLL);
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && view !== 'pairing') refresh(); });
+
+  function start() {
+    clearTimeout(timer);
+    current = null;
+    shown = '';
+    iBackup.connect(async () => { show('list'); await refresh(); poll(); }, () => show('pairing'));
+  }
+  start();
+})();
+</script>
+</body>
+</html>

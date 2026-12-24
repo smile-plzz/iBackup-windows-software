@@ -58,6 +58,36 @@ public static class CsvReport
         return csv.ToString();
     }
 
+    /// <summary>
+    /// Creates one row per phone file, with the PC copy that was checked.
+    /// </summary>
+    /// <param name="items">The results.</param>
+    /// <param name="describe">Puts the reason for leaving a file out into words.</param>
+    /// <param name="checkedAt">When the copies were checked.</param>
+    public static string FromSafeToDelete(IEnumerable<SafeToDeleteItem> items, Func<SafeToDeleteItem, string> describe, DateTime checkedAt)
+    {
+        ArgumentNullException.ThrowIfNull(items);
+        ArgumentNullException.ThrowIfNull(describe);
+        var csv = new StringBuilder();
+        Append(csv, "File", "Copy checked", "Why not", "Captured", "Bytes on phone", "Path on phone", "Saved to", "Bytes on PC", "Checked at");
+        foreach (var item in items)
+        {
+            Append(
+                csv,
+                item.File.FileName,
+                item.IsSafe ? "Yes" : "No",
+                item.IsSafe ? string.Empty : describe(item),
+                item.File.HasKnownDate ? Format(item.File.CreationDate) : string.Empty,
+                Format(item.File.FileSize),
+                item.File.SourcePath,
+                item.Copy?.DestPath ?? string.Empty,
+                item.Copy is { } copy ? Format(copy.FileSize) : string.Empty,
+                Format(checkedAt));
+        }
+
+        return csv.ToString();
+    }
+
     private static void Append(StringBuilder csv, params string[] values) =>
         csv.AppendJoin(',', values.Select(Escape)).Append("\r\n");
 

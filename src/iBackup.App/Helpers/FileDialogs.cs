@@ -19,6 +19,15 @@ public static class FileDialogs
         return (await picker.PickSingleFolderAsync())?.Path;
     }
 
+    /// <summary>Asks for any number of files. Returns nothing when cancelled.</summary>
+    public static async Task<IReadOnlyList<string>> PickFilesAsync()
+    {
+        var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.PicturesLibrary, ViewMode = PickerViewMode.Thumbnail };
+        picker.FileTypeFilter.Add("*");
+        Attach(picker);
+        return [.. (await picker.PickMultipleFilesAsync()).Select(file => file.Path)];
+    }
+
     /// <summary>Asks for a file to open. Returns null when cancelled.</summary>
     public static async Task<string?> PickFileAsync(string extension)
     {

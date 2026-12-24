@@ -11,6 +11,9 @@ public static class Format
     /// <summary>Formats a size, such as 3.4 GB.</summary>
     public static string Size(long bytes) => MediaTypeHelper.FormatFileSize(bytes);
 
+    /// <summary>Describes a list row for screen readers.</summary>
+    public static string Row(string name, long bytes) => $"{name}, {Size(bytes)}";
+
     /// <summary>Formats a count with the right noun.</summary>
     public static string Count(int value, string one, string many) => $"{value:N0} {(value == 1 ? one : many)}";
 
@@ -43,7 +46,7 @@ public static class Format
     };
 
     /// <summary>Describes whether a device is connected.</summary>
-    public static string Connection(DeviceInfo? device) => device == null ? "Waiting for a phone" : $"Connected: {device.Name}";
+    public static string Connection(DeviceInfo? device) => device == null ? "Waiting for an iPhone" : $"Connected: {device.Name}";
 
     /// <summary>Describes a media type.</summary>
     public static string Type(MediaType type) => type switch
@@ -52,6 +55,7 @@ public static class Format
         MediaType.Raw => "RAW",
         MediaType.SlowMo => "Slow motion",
         MediaType.TimeLapse => "Time-lapse",
+        MediaType.EditFile => "Edits",
         _ => type.ToString()
     };
 }

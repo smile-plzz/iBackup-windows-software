@@ -27,6 +27,9 @@ public static class Show
     /// <summary>Negates a value.</summary>
     public static bool Not(bool value) => !value;
 
+    /// <summary>Makes a button the main action of its page, or a quieter one.</summary>
+    public static Style ActionStyle(bool isQuiet) => (Style)Application.Current.Resources[isQuiet ? "SecondaryActionStyle" : "PrimaryActionStyle"];
+
     /// <summary>Picks the theme color for a session status. The status is always shown as text too.</summary>
     public static Brush StatusBrush(BackupStatus status) => (Brush)Application.Current.Resources[status switch
     {

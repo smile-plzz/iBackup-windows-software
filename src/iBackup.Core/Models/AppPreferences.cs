@@ -44,6 +44,9 @@ public sealed class AppPreferences
     /// <summary>Gets or sets the default backup folder.</summary>
     public string DestinationPath { get; set; } = string.Empty;
 
+    /// <summary>Gets or sets the folder that gets a second copy of every backup, or null when that is off.</summary>
+    public string? SecondCopyPath { get; set; }
+
     /// <summary>Gets or sets a value indicating whether a backup starts when a device connects.</summary>
     public bool AutoBackup { get; set; }
 
@@ -94,6 +97,9 @@ public sealed class AppPreferences
 
     /// <summary>Gets or sets a fixed pairing PIN, or null to create a new one each time.</summary>
     public string? WirelessPin { get; set; }
+
+    /// <summary>Gets or sets a value indicating whether the Wi-Fi pages are also served over HTTPS, for saving many files at once.</summary>
+    public bool WirelessOneTap { get; set; }
 
     /// <summary>Gets or sets a value indicating whether the first-run guide has been finished.</summary>
     public bool FirstRunCompleted { get; set; }

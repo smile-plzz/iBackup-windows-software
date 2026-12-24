@@ -10,6 +10,15 @@
 
 If iCloud Photos uses **Optimize iPhone Storage**, some full-resolution originals may not exist locally on the phone. iBackup can only copy media exposed by the iPhone through Windows USB access.
 
+## Some files fail or arrive empty
+
+iBackup tries failed files a second time at the end of a backup. If they still fail, Windows cannot tell which of these is the cause:
+
+- **The original is only in iCloud.** Open the photo on the iPhone so it downloads, or turn off **Optimize iPhone Storage**.
+- **iOS converts files while they are copied.** On the iPhone, open **Settings**, **Apps**, **Photos** and set **Transfer to Mac or PC** to **Keep Originals**. On older iOS, look in **Settings**, **Photos**.
+
+Reconnect the phone, open the backup in **History**, and choose **Try these files again**. If many files fail for the same reason, iBackup stops the second try early and says so in the log.
+
 ## The backup folder cannot be used
 
 iBackup checks the folder before it reads the phone.
@@ -23,9 +32,9 @@ iBackup checks the folder before it reads the phone.
 1. Check that the phone and PC are on the same network. Guest networks often block devices from reaching each other.
 2. Allow iBackup on private networks in Windows Firewall, and check that Windows treats your Wi-Fi as a private network.
 3. If a VPN is on, turn it off on both devices.
-4. If the port is taken, choose another one in **Settings**, **Wi-Fi**.
+4. If the port is taken, choose another one in **Settings**, **Wi-Fi transfer**.
 
-After several wrong PINs, a phone has to wait five minutes.
+After five wrong PINs, a phone has to wait five minutes. After 25 in total, no PIN is accepted until you turn Wi-Fi transfer off and on again. The QR code always works.
 
 ## A scheduled backup did not run
 
@@ -42,7 +51,7 @@ iBackup must be running, in a window or in the notification area, and the phone 
 
 ## Going back to an older version
 
-Before converting its database, iBackup saves a copy as `manifest.db.before-v3-from-v0.bak` in `%LOCALAPPDATA%\iBackup`. To go back, quit iBackup and rename that copy to `manifest.db`.
+Before converting its database, iBackup saves a copy in `%LOCALAPPDATA%\iBackup`, such as `manifest.db.before-v6-from-v3.bak`. To go back, quit iBackup, move `manifest.db` (and `manifest.db-wal` and `manifest.db-shm`, if they exist) somewhere else, and rename the copy to `manifest.db`. Files backed up since then stay in the backup folder, but the older version does not know about them.
 
 ## Diagnostic logs
 

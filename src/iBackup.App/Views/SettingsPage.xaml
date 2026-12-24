@@ -7,251 +7,290 @@
     xmlns:vm="using:iBackup.App.ViewModels">
 
     <ScrollViewer HorizontalScrollMode="Disabled">
-        <StackPanel Style="{StaticResource PageBodyStyle}">
-            <TextBlock Text="Settings" Style="{StaticResource PageTitleStyle}" />
-            <AutoSuggestBox x:Name="SearchBox" PlaceholderText="Find a setting" QueryIcon="Find" TextChanged="Search_TextChanged"
-                            AutomationProperties.Name="Find a setting" />
-            <InfoBar x:Name="Message" />
-            <TextBlock x:Name="NoResults" Text="No settings match." Style="{StaticResource SupportingTextStyle}" Visibility="Collapsed" />
+        <!-- Directly in a scroll viewer, a body narrower than its maximum width would sit off center. -->
+        <Grid>
+            <StackPanel Style="{StaticResource PageBodyStyle}">
+                <TextBlock Text="Settings" Style="{StaticResource PageTitleStyle}" />
+                <AutoSuggestBox x:Name="SearchBox" PlaceholderText="Find a setting" QueryIcon="Find" TextChanged="Search_TextChanged"
+                                AutomationProperties.Name="Find a setting" />
+                <InfoBar x:Name="Message" />
+                <TextBlock x:Name="NoResults" Text="No settings match." Style="{StaticResource SupportingTextStyle}" Visibility="Collapsed" />
 
-            <StackPanel x:Name="Sections" Spacing="{StaticResource PageSpacing}">
-                <!-- Backup -->
-                <Border Tag="backup" Style="{StaticResource SurfaceCardStyle}">
-                    <StackPanel>
-                        <TextBlock Text="Backup" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
-                        <controls:SettingRow Header="These settings apply to" Keywords="device profile phone override"
-                                             Description="Choose a device to give it its own folder, automation, or rules."
-                                             IsRelevant="{x:Bind ViewModel.HasDevices}">
-                            <ComboBox ItemsSource="{x:Bind ViewModel.Scopes}" SelectedItem="{x:Bind ViewModel.Scope, Mode=OneWay}"
-                                      SelectionChanged="Scope_SelectionChanged" MinWidth="180">
-                                <ComboBox.ItemTemplate>
-                                    <DataTemplate x:DataType="vm:SettingsScope">
-                                        <TextBlock Text="{x:Bind Name}" />
-                                    </DataTemplate>
-                                </ComboBox.ItemTemplate>
-                            </ComboBox>
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="This device has its own settings" Description="Remove them to follow the settings for all devices."
-                                             IsRelevant="{x:Bind ViewModel.HasOverrides, Mode=OneWay}">
-                            <Button Content="Follow all devices" Command="{x:Bind ViewModel.FollowDefaultsCommand}" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Backup folder" Description="{x:Bind ViewModel.DestinationPath, Mode=OneWay}" Keywords="destination location drive">
-                            <Button Content="Change folder" Click="ChangeFolder_Click" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Back up when connected" Description="Starts by itself once the device is unlocked." Keywords="automatic auto">
-                            <ToggleSwitch IsOn="{x:Bind ViewModel.AutoBackup, Mode=TwoWay}" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Use different rules for this device" Description="Covers the folder layout, file names, and file types below."
-                                             IsRelevant="{x:Bind ViewModel.IsDeviceScope, Mode=OneWay}">
-                            <ToggleSwitch IsOn="{x:Bind ViewModel.UsesOwnRules, Mode=TwoWay}" />
-                        </controls:SettingRow>
-                    </StackPanel>
-                </Border>
+                <StackPanel x:Name="Sections" Spacing="{StaticResource PageSpacing}">
+                    <!-- Backup -->
+                    <Border Tag="backup" Style="{StaticResource SurfaceCardStyle}">
+                        <StackPanel>
+                            <TextBlock Text="Backup" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
+                            <controls:SettingRow Header="These settings apply to" Keywords="device profile phone iphone override"
+                                                 Description="Choose a device to give it its own folder, automation, or rules."
+                                                 IsRelevant="{x:Bind ViewModel.HasDevices}">
+                                <ComboBox ItemsSource="{x:Bind ViewModel.Scopes}" SelectedItem="{x:Bind ViewModel.Scope, Mode=OneWay}"
+                                          SelectionChanged="Scope_SelectionChanged" MinWidth="180">
+                                    <ComboBox.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:SettingsScope">
+                                            <TextBlock Text="{x:Bind Name}" />
+                                        </DataTemplate>
+                                    </ComboBox.ItemTemplate>
+                                </ComboBox>
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="This device has its own settings" Description="Remove them to follow the settings for all devices."
+                                                 IsRelevant="{x:Bind ViewModel.HasOverrides, Mode=OneWay}">
+                                <Button Content="Follow all devices" Command="{x:Bind ViewModel.FollowDefaultsCommand}" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Backup folder" Description="{x:Bind ViewModel.DestinationPath, Mode=OneWay}" Keywords="destination location drive">
+                                <Button Content="Change folder" Click="ChangeFolder_Click" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Back up when connected" Description="Starts by itself once the device is unlocked." Keywords="automatic auto">
+                                <ToggleSwitch IsOn="{x:Bind ViewModel.AutoBackup, Mode=TwoWay}" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Use different rules for this device" Description="Covers the folder layout, file names, and file types below."
+                                                 IsRelevant="{x:Bind ViewModel.IsDeviceScope, Mode=OneWay}">
+                                <ToggleSwitch IsOn="{x:Bind ViewModel.UsesOwnRules, Mode=TwoWay}" />
+                            </controls:SettingRow>
+                        </StackPanel>
+                    </Border>
 
-                <!-- Files -->
-                <Border Tag="files" Style="{StaticResource SurfaceCardStyle}">
-                    <StackPanel>
-                        <TextBlock Text="Files and folders" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
-                        <controls:SettingRow Header="Folder layout" Description="Applies to new copies. Existing files stay where they are."
-                                             Keywords="organize year month date pattern custom" IsRelevant="{x:Bind ViewModel.UsesOwnRules, Mode=OneWay}">
-                            <ComboBox x:Name="LayoutBox" SelectedIndex="{x:Bind ViewModel.LayoutIndex, Mode=TwoWay}" MinWidth="180" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Folder pattern" Stacked="True" Keywords="custom token placeholder"
-                                             Description="Use \ between folders. Placeholders: {yyyy} {yy} {MM} {month} {dd} {device} {type}"
-                                             IsRelevant="{x:Bind h:Show.Both(ViewModel.IsCustomLayout, ViewModel.UsesOwnRules), Mode=OneWay}">
-                            <StackPanel Spacing="4">
-                                <TextBox Text="{x:Bind ViewModel.FolderPattern, Mode=TwoWay}" TextChanged="FolderPattern_TextChanged"
-                                         AutomationProperties.Name="Folder pattern" />
-                                <TextBlock Text="{x:Bind ViewModel.FolderPatternError, Mode=OneWay}" Foreground="{ThemeResource SystemFillColorCriticalBrush}"
-                                           Visibility="{x:Bind h:Show.IfText(ViewModel.FolderPatternError), Mode=OneWay}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
-                            </StackPanel>
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="File name pattern" Stacked="True" Keywords="rename custom token placeholder"
-                                             Description="Keep {name} for the original name. You can add {yyyy} {MM} {dd} {HH} {mm} {ss} {device} {type}"
-                                             IsRelevant="{x:Bind ViewModel.UsesOwnRules, Mode=OneWay}">
-                            <StackPanel Spacing="4">
-                                <TextBox Text="{x:Bind ViewModel.FilePattern, Mode=TwoWay}" TextChanged="FilePattern_TextChanged"
-                                         AutomationProperties.Name="File name pattern" />
-                                <TextBlock Text="{x:Bind ViewModel.FilePatternError, Mode=OneWay}" Foreground="{ThemeResource SystemFillColorCriticalBrush}"
-                                           Visibility="{x:Bind h:Show.IfText(ViewModel.FilePatternError), Mode=OneWay}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
-                            </StackPanel>
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Example" Description="{x:Bind ViewModel.PathExample, Mode=OneWay}" Keywords="folder layout pattern preview" />
-                        <controls:SettingRow Header="Photos" Description="HEIC and JPEG, including Live Photos" Keywords="types include"
-                                             IsRelevant="{x:Bind ViewModel.UsesOwnRules, Mode=OneWay}">
-                            <ToggleSwitch IsOn="{x:Bind ViewModel.IncludePhotos, Mode=TwoWay}" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Live Photo clips" Description="The short video that belongs to each Live Photo. Needs Photos on." Keywords="types include"
-                                             IsRelevant="{x:Bind ViewModel.UsesOwnRules, Mode=OneWay}">
-                            <ToggleSwitch IsOn="{x:Bind ViewModel.IncludeLiveClips, Mode=TwoWay}" IsEnabled="{x:Bind ViewModel.IncludePhotos, Mode=OneWay}" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Videos" Keywords="types include" IsRelevant="{x:Bind ViewModel.UsesOwnRules, Mode=OneWay}">
-                            <ToggleSwitch IsOn="{x:Bind ViewModel.IncludeVideos, Mode=TwoWay}" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="RAW photos" Keywords="types include dng proraw" IsRelevant="{x:Bind ViewModel.UsesOwnRules, Mode=OneWay}">
-                            <ToggleSwitch IsOn="{x:Bind ViewModel.IncludeRaw, Mode=TwoWay}" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Screenshots and PNG images" Keywords="types include" IsRelevant="{x:Bind ViewModel.UsesOwnRules, Mode=OneWay}">
-                            <ToggleSwitch IsOn="{x:Bind ViewModel.IncludeScreenshots, Mode=TwoWay}" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Record a fingerprint of each copy" Description="Lets Verify backup notice later changes. Copying takes slightly longer." Keywords="hash sha integrity verify"
-                                             IsRelevant="{x:Bind ViewModel.UsesOwnRules, Mode=OneWay}">
-                            <ToggleSwitch IsOn="{x:Bind ViewModel.RecordFingerprints, Mode=TwoWay}" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Keep the capture date" Description="File Explorer shows when the photo was taken, not when it was copied." Keywords="timestamp modified"
-                                             IsRelevant="{x:Bind ViewModel.UsesOwnRules, Mode=OneWay}">
-                            <ToggleSwitch IsOn="{x:Bind ViewModel.KeepDates, Mode=TwoWay}" />
-                        </controls:SettingRow>
-                    </StackPanel>
-                </Border>
+                    <!-- Second copy -->
+                    <Border Tag="secondcopy" Style="{StaticResource SurfaceCardStyle}">
+                        <StackPanel>
+                            <TextBlock Text="Second copy" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
+                            <controls:SettingRow Header="Second folder" Description="{x:Bind SecondCopy.FolderText, Mode=OneWay}"
+                                                 Keywords="mirror external drive usb backup copy redundancy">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button Content="{x:Bind SecondCopy.ChooseText, Mode=OneWay}" Click="ChooseSecondFolder_Click" AutomationProperties.Name="Choose second folder" />
+                                    <Button Content="Turn off" Command="{x:Bind SecondCopy.TurnOffCommand}" AutomationProperties.Name="Turn off second copy"
+                                            Visibility="{x:Bind h:Show.If(SecondCopy.IsOn), Mode=OneWay}" />
+                                </StackPanel>
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="This folder is on the same drive as your backup" Keywords="second copy warning"
+                                                 Description="If that drive fails, both copies are lost. A folder on another drive is safer."
+                                                 IsRelevant="{x:Bind SecondCopy.IsOnSameDrive, Mode=OneWay}">
+                                <FontIcon Glyph="&#xE7BA;" FontSize="18" Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Status" Description="{x:Bind SecondCopy.StatusText, Mode=OneWay}" Keywords="second copy update"
+                                                 IsRelevant="{x:Bind SecondCopy.IsOn, Mode=OneWay}">
+                                <Grid>
+                                    <Button Content="Update second copy" Command="{x:Bind SecondCopy.UpdateCommand}"
+                                            Visibility="{x:Bind h:Show.If(SecondCopy.CanUpdate), Mode=OneWay}" />
+                                    <Button Content="Cancel" Command="{x:Bind SecondCopy.CancelCommand}"
+                                            Visibility="{x:Bind h:Show.If(SecondCopy.IsRunning), Mode=OneWay}" />
+                                </Grid>
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Progress" Description="{x:Bind SecondCopy.CurrentFile, Mode=OneWay}" Stacked="True" Keywords="second copy"
+                                                 IsRelevant="{x:Bind SecondCopy.IsRunning, Mode=OneWay}">
+                                <ProgressBar Value="{x:Bind SecondCopy.Percent, Mode=OneWay}" IsIndeterminate="{x:Bind SecondCopy.IsComparing, Mode=OneWay}"
+                                             AutomationProperties.Name="Second copy progress" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="How it works" Keywords="second copy"
+                                                 Description="Updated after each backup, in the background. New versions replace old ones there. Files you delete from the backup folder stay in the second copy." />
+                        </StackPanel>
+                    </Border>
 
-                <!-- Schedule -->
-                <Border Tag="schedule" Style="{StaticResource SurfaceCardStyle}">
-                    <StackPanel>
-                        <TextBlock Text="Schedule" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
-                        <controls:SettingRow Header="Back up on a schedule" Description="{x:Bind ViewModel.ScheduleSummary, Mode=OneWay}" Keywords="automatic timer">
-                            <ToggleSwitch IsOn="{x:Bind ViewModel.ScheduleOn, Mode=TwoWay}" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Repeat" Keywords="schedule daily weekly" IsRelevant="{x:Bind ViewModel.ScheduleOn, Mode=OneWay}">
-                            <ComboBox SelectedIndex="{x:Bind ViewModel.FrequencyIndex, Mode=TwoWay}" MinWidth="180">
-                                <x:String>Every day</x:String>
-                                <x:String>On chosen days</x:String>
-                            </ComboBox>
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Days" Keywords="schedule weekday" Stacked="True"
-                                             IsRelevant="{x:Bind h:Show.Both(ViewModel.ScheduleOn, ViewModel.PicksDays), Mode=OneWay}">
-                            <ItemsControl ItemsSource="{x:Bind ViewModel.Days}">
-                                <ItemsControl.ItemsPanel>
-                                    <ItemsPanelTemplate>
-                                        <StackPanel Orientation="Horizontal" Spacing="4" />
-                                    </ItemsPanelTemplate>
-                                </ItemsControl.ItemsPanel>
-                                <ItemsControl.ItemTemplate>
-                                    <DataTemplate x:DataType="vm:DayChoice">
-                                        <ToggleButton Content="{x:Bind ShortName}" IsChecked="{x:Bind IsOn, Mode=TwoWay}"
-                                                      AutomationProperties.Name="{x:Bind FullName}" MinWidth="52" Padding="8,6" />
-                                    </DataTemplate>
-                                </ItemsControl.ItemTemplate>
-                            </ItemsControl>
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Time" Keywords="schedule hour" IsRelevant="{x:Bind ViewModel.ScheduleOn, Mode=OneWay}">
-                            <TimePicker Time="{x:Bind ViewModel.ScheduleTime, Mode=TwoWay}" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Catch up on missed backups" Description="Runs later if the PC was asleep or the device was away." Keywords="schedule"
-                                             IsRelevant="{x:Bind ViewModel.ScheduleOn, Mode=OneWay}">
-                            <ToggleSwitch IsOn="{x:Bind ViewModel.ScheduleCatchUp, Mode=TwoWay}" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Only when plugged in" Description="Waits for AC power on a laptop." Keywords="schedule battery"
-                                             IsRelevant="{x:Bind ViewModel.ScheduleOn, Mode=OneWay}">
-                            <ToggleSwitch IsOn="{x:Bind ViewModel.ScheduleNeedsPower, Mode=TwoWay}" />
-                        </controls:SettingRow>
-                    </StackPanel>
-                </Border>
+                    <!-- Files -->
+                    <Border Tag="files" Style="{StaticResource SurfaceCardStyle}">
+                        <StackPanel>
+                            <TextBlock Text="Files and folders" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
+                            <controls:SettingRow Header="Folder layout" Description="Applies to new copies. Existing files stay where they are."
+                                                 Keywords="organize year month date pattern custom" IsRelevant="{x:Bind ViewModel.UsesOwnRules, Mode=OneWay}">
+                                <ComboBox x:Name="LayoutBox" SelectedIndex="{x:Bind ViewModel.LayoutIndex, Mode=TwoWay}" MinWidth="180" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Folder pattern" Stacked="True" Keywords="custom token placeholder"
+                                                 Description="Use \ between folders. Placeholders: {yyyy} {yy} {MM} {month} {dd} {device} {type}"
+                                                 IsRelevant="{x:Bind h:Show.Both(ViewModel.IsCustomLayout, ViewModel.UsesOwnRules), Mode=OneWay}">
+                                <StackPanel Spacing="4">
+                                    <TextBox Text="{x:Bind ViewModel.FolderPattern, Mode=TwoWay}" TextChanged="FolderPattern_TextChanged"
+                                             AutomationProperties.Name="Folder pattern" />
+                                    <TextBlock Text="{x:Bind ViewModel.FolderPatternError, Mode=OneWay}" Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                                               Visibility="{x:Bind h:Show.IfText(ViewModel.FolderPatternError), Mode=OneWay}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                                </StackPanel>
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="File name pattern" Stacked="True" Keywords="rename custom token placeholder"
+                                                 Description="Keep {name} for the original name. You can add {yyyy} {MM} {dd} {HH} {mm} {ss} {device} {type}"
+                                                 IsRelevant="{x:Bind ViewModel.UsesOwnRules, Mode=OneWay}">
+                                <StackPanel Spacing="4">
+                                    <TextBox Text="{x:Bind ViewModel.FilePattern, Mode=TwoWay}" TextChanged="FilePattern_TextChanged"
+                                             AutomationProperties.Name="File name pattern" />
+                                    <TextBlock Text="{x:Bind ViewModel.FilePatternError, Mode=OneWay}" Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                                               Visibility="{x:Bind h:Show.IfText(ViewModel.FilePatternError), Mode=OneWay}" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                                </StackPanel>
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Example" Description="{x:Bind ViewModel.PathExample, Mode=OneWay}" Keywords="folder layout pattern preview" />
+                            <controls:SettingRow Header="Photos" Description="HEIC and JPEG, including Live Photos" Keywords="types include"
+                                                 IsRelevant="{x:Bind ViewModel.UsesOwnRules, Mode=OneWay}">
+                                <ToggleSwitch IsOn="{x:Bind ViewModel.IncludePhotos, Mode=TwoWay}" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Live Photo clips" Description="The short video that belongs to each Live Photo. Needs Photos on." Keywords="types include"
+                                                 IsRelevant="{x:Bind ViewModel.UsesOwnRules, Mode=OneWay}">
+                                <ToggleSwitch IsOn="{x:Bind ViewModel.IncludeLiveClips, Mode=TwoWay}" IsEnabled="{x:Bind ViewModel.IncludePhotos, Mode=OneWay}" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Videos" Keywords="types include" IsRelevant="{x:Bind ViewModel.UsesOwnRules, Mode=OneWay}">
+                                <ToggleSwitch IsOn="{x:Bind ViewModel.IncludeVideos, Mode=TwoWay}" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="RAW photos" Keywords="types include dng proraw" IsRelevant="{x:Bind ViewModel.UsesOwnRules, Mode=OneWay}">
+                                <ToggleSwitch IsOn="{x:Bind ViewModel.IncludeRaw, Mode=TwoWay}" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Screenshots and PNG images" Keywords="types include" IsRelevant="{x:Bind ViewModel.UsesOwnRules, Mode=OneWay}">
+                                <ToggleSwitch IsOn="{x:Bind ViewModel.IncludeScreenshots, Mode=TwoWay}" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Record a fingerprint of each copy" Description="Lets Verify backup notice later changes. Copying takes slightly longer." Keywords="hash sha integrity verify"
+                                                 IsRelevant="{x:Bind ViewModel.UsesOwnRules, Mode=OneWay}">
+                                <ToggleSwitch IsOn="{x:Bind ViewModel.RecordFingerprints, Mode=TwoWay}" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Keep the capture date" Description="File Explorer shows when the photo was taken, not when it was copied." Keywords="timestamp modified"
+                                                 IsRelevant="{x:Bind ViewModel.UsesOwnRules, Mode=OneWay}">
+                                <ToggleSwitch IsOn="{x:Bind ViewModel.KeepDates, Mode=TwoWay}" />
+                            </controls:SettingRow>
+                        </StackPanel>
+                    </Border>
 
-                <!-- Wi-Fi -->
-                <Border Tag="wireless" Style="{StaticResource SurfaceCardStyle}">
-                    <StackPanel>
-                        <TextBlock Text="Wi-Fi" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,4" />
-                        <TextBlock Text="Changes apply the next time you turn Wi-Fi backup on." Style="{StaticResource CaptionStyle}" Margin="0,0,0,12" />
-                        <controls:SettingRow Header="Turn on when iBackup starts" Description="Phones on your network can connect with the PIN." Keywords="wireless wifi">
-                            <ToggleSwitch IsOn="{x:Bind ViewModel.WirelessAutoStart, Mode=TwoWay}" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Port" Description="1024 to 65535. If it is taken, iBackup tells you." Keywords="wireless wifi network">
-                            <NumberBox Value="{x:Bind ViewModel.WirelessPort, Mode=TwoWay}" Minimum="1024" Maximum="65535" MinWidth="120" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Fixed PIN" Description="4 to 8 digits. Leave empty for a new PIN each time, which is safer." Keywords="wireless wifi password security">
-                            <StackPanel Spacing="4">
-                                <TextBox Text="{x:Bind ViewModel.WirelessPin, Mode=TwoWay}" MaxLength="8" MinWidth="140" PlaceholderText="New each time" AutomationProperties.Name="Fixed PIN" />
-                                <TextBlock Text="{x:Bind ViewModel.PinError, Mode=OneWay}" Foreground="{ThemeResource SystemFillColorCriticalBrush}" MaxWidth="220" TextWrapping="Wrap"
-                                           Visibility="{x:Bind h:Show.IfText(ViewModel.PinError), Mode=OneWay}" AutomationProperties.LiveSetting="Polite" />
-                            </StackPanel>
-                        </controls:SettingRow>
-                    </StackPanel>
-                </Border>
+                    <!-- Schedule -->
+                    <Border Tag="schedule" Style="{StaticResource SurfaceCardStyle}">
+                        <StackPanel>
+                            <TextBlock Text="Schedule" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
+                            <controls:SettingRow Header="Back up on a schedule" Description="{x:Bind ViewModel.ScheduleSummary, Mode=OneWay}" Keywords="automatic timer">
+                                <ToggleSwitch IsOn="{x:Bind ViewModel.ScheduleOn, Mode=TwoWay}" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Repeat" Keywords="schedule daily weekly" IsRelevant="{x:Bind ViewModel.ScheduleOn, Mode=OneWay}">
+                                <ComboBox SelectedIndex="{x:Bind ViewModel.FrequencyIndex, Mode=TwoWay}" MinWidth="180">
+                                    <x:String>Every day</x:String>
+                                    <x:String>On chosen days</x:String>
+                                </ComboBox>
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Days" Keywords="schedule weekday" Stacked="True"
+                                                 IsRelevant="{x:Bind h:Show.Both(ViewModel.ScheduleOn, ViewModel.PicksDays), Mode=OneWay}">
+                                <ItemsControl ItemsSource="{x:Bind ViewModel.Days}">
+                                    <ItemsControl.ItemsPanel>
+                                        <ItemsPanelTemplate>
+                                            <StackPanel Orientation="Horizontal" Spacing="4" />
+                                        </ItemsPanelTemplate>
+                                    </ItemsControl.ItemsPanel>
+                                    <ItemsControl.ItemTemplate>
+                                        <DataTemplate x:DataType="vm:DayChoice">
+                                            <ToggleButton Content="{x:Bind ShortName}" IsChecked="{x:Bind IsOn, Mode=TwoWay}"
+                                                          AutomationProperties.Name="{x:Bind FullName}" MinWidth="52" Padding="8,6" />
+                                        </DataTemplate>
+                                    </ItemsControl.ItemTemplate>
+                                </ItemsControl>
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Time" Keywords="schedule hour" IsRelevant="{x:Bind ViewModel.ScheduleOn, Mode=OneWay}">
+                                <TimePicker Time="{x:Bind ViewModel.ScheduleTime, Mode=TwoWay}" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Catch up on missed backups" Description="Runs later if the PC was asleep or the device was away." Keywords="schedule"
+                                                 IsRelevant="{x:Bind ViewModel.ScheduleOn, Mode=OneWay}">
+                                <ToggleSwitch IsOn="{x:Bind ViewModel.ScheduleCatchUp, Mode=TwoWay}" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Only when plugged in" Description="Waits for AC power on a laptop." Keywords="schedule battery"
+                                                 IsRelevant="{x:Bind ViewModel.ScheduleOn, Mode=OneWay}">
+                                <ToggleSwitch IsOn="{x:Bind ViewModel.ScheduleNeedsPower, Mode=TwoWay}" />
+                            </controls:SettingRow>
+                        </StackPanel>
+                    </Border>
 
-                <!-- Appearance -->
-                <Border Tag="appearance" Style="{StaticResource SurfaceCardStyle}">
-                    <StackPanel>
-                        <TextBlock Text="Appearance" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
-                        <controls:SettingRow Header="Theme" Keywords="dark light mode">
-                            <ComboBox SelectedIndex="{x:Bind ViewModel.ThemeIndex, Mode=TwoWay}" MinWidth="180">
-                                <x:String>Same as Windows</x:String>
-                                <x:String>Light</x:String>
-                                <x:String>Dark</x:String>
-                            </ComboBox>
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Accent color" Stacked="True" Keywords="colour theme">
-                            <StackPanel x:Name="AccentChoices" Orientation="Horizontal" Spacing="8" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Spacing" Keywords="density compact comfortable size">
-                            <ComboBox SelectedIndex="{x:Bind ViewModel.DensityIndex, Mode=TwoWay}" MinWidth="180">
-                                <x:String>Comfortable</x:String>
-                                <x:String>Compact</x:String>
-                            </ComboBox>
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Show totals on Home" Keywords="card stats">
-                            <ToggleSwitch IsOn="{x:Bind ViewModel.ShowStats, Mode=TwoWay}" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Show automatic backups on Home" Keywords="card automation">
-                            <ToggleSwitch IsOn="{x:Bind ViewModel.ShowAutomation, Mode=TwoWay}" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Show connection help on Home" Keywords="card troubleshooting">
-                            <ToggleSwitch IsOn="{x:Bind ViewModel.ShowHelp, Mode=TwoWay}" />
-                        </controls:SettingRow>
-                    </StackPanel>
-                </Border>
+                    <!-- Wi-Fi -->
+                    <Border Tag="wireless" Style="{StaticResource SurfaceCardStyle}">
+                        <StackPanel>
+                            <TextBlock Text="Wi-Fi transfer" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,4" />
+                            <TextBlock Text="Changes apply the next time you turn on Wi-Fi transfer." Style="{StaticResource CaptionStyle}" Margin="0,0,0,12" />
+                            <controls:SettingRow Header="Turn on when iBackup starts" Description="An iPhone on your network can connect with the PIN." Keywords="wireless wifi send">
+                                <ToggleSwitch IsOn="{x:Bind ViewModel.WirelessAutoStart, Mode=TwoWay}" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Port" Description="1024 to 65535. If it is taken, iBackup tells you." Keywords="wireless wifi network">
+                                <NumberBox Value="{x:Bind ViewModel.WirelessPort, Mode=TwoWay}" Minimum="1024" Maximum="65535" MinWidth="120" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Fixed PIN" Description="4 to 8 digits. Leave empty for a new PIN each time, which is safer." Keywords="wireless wifi password security">
+                                <StackPanel Spacing="4">
+                                    <TextBox Text="{x:Bind ViewModel.WirelessPin, Mode=TwoWay}" MaxLength="8" MinWidth="140" PlaceholderText="New each time" AutomationProperties.Name="Fixed PIN" />
+                                    <TextBlock Text="{x:Bind ViewModel.PinError, Mode=OneWay}" Foreground="{ThemeResource SystemFillColorCriticalBrush}" MaxWidth="220" TextWrapping="Wrap"
+                                               Visibility="{x:Bind h:Show.IfText(ViewModel.PinError), Mode=OneWay}" AutomationProperties.LiveSetting="Polite" />
+                                </StackPanel>
+                            </controls:SettingRow>
+                        </StackPanel>
+                    </Border>
 
-                <!-- Notifications -->
-                <Border Tag="notifications" Style="{StaticResource SurfaceCardStyle}">
-                    <StackPanel>
-                        <TextBlock Text="Notifications" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
-                        <controls:SettingRow Header="An automatic backup starts" Keywords="notify alert notification">
-                            <ToggleSwitch IsOn="{x:Bind ViewModel.NotifyStart, Mode=TwoWay}" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="A backup finishes" Keywords="notify alert notification complete">
-                            <ToggleSwitch IsOn="{x:Bind ViewModel.NotifyComplete, Mode=TwoWay}" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Something needs attention" Description="Errors, failed files, and locked devices" Keywords="notify alert notification problem">
-                            <ToggleSwitch IsOn="{x:Bind ViewModel.NotifyProblem, Mode=TwoWay}" />
-                        </controls:SettingRow>
-                    </StackPanel>
-                </Border>
+                    <!-- Appearance -->
+                    <Border Tag="appearance" Style="{StaticResource SurfaceCardStyle}">
+                        <StackPanel>
+                            <TextBlock Text="Appearance" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
+                            <controls:SettingRow Header="Theme" Keywords="dark light mode">
+                                <ComboBox SelectedIndex="{x:Bind ViewModel.ThemeIndex, Mode=TwoWay}" MinWidth="180">
+                                    <x:String>Same as Windows</x:String>
+                                    <x:String>Light</x:String>
+                                    <x:String>Dark</x:String>
+                                </ComboBox>
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Accent color" Stacked="True" Keywords="colour theme">
+                                <StackPanel x:Name="AccentChoices" Orientation="Horizontal" Spacing="8" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Spacing" Keywords="density compact comfortable size">
+                                <ComboBox SelectedIndex="{x:Bind ViewModel.DensityIndex, Mode=TwoWay}" MinWidth="180">
+                                    <x:String>Comfortable</x:String>
+                                    <x:String>Compact</x:String>
+                                </ComboBox>
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Show totals on Home" Keywords="card stats">
+                                <ToggleSwitch IsOn="{x:Bind ViewModel.ShowStats, Mode=TwoWay}" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Show automatic backups on Home" Keywords="card automation">
+                                <ToggleSwitch IsOn="{x:Bind ViewModel.ShowAutomation, Mode=TwoWay}" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Show connection help on Home" Keywords="card troubleshooting">
+                                <ToggleSwitch IsOn="{x:Bind ViewModel.ShowHelp, Mode=TwoWay}" />
+                            </controls:SettingRow>
+                        </StackPanel>
+                    </Border>
 
-                <!-- General -->
-                <Border Tag="general" Style="{StaticResource SurfaceCardStyle}">
-                    <StackPanel>
-                        <TextBlock Text="App" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
-                        <controls:SettingRow Header="Start with Windows" Description="iBackup waits in the notification area." Keywords="startup login boot">
-                            <ToggleSwitch IsOn="{x:Bind ViewModel.StartWithWindows, Mode=TwoWay}" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="When I close the window" Keywords="tray minimize quit exit background">
-                            <ComboBox SelectedIndex="{x:Bind ViewModel.CloseIndex, Mode=TwoWay}" MinWidth="180">
-                                <x:String>Ask me</x:String>
-                                <x:String>Keep running</x:String>
-                                <x:String>Quit</x:String>
-                            </ComboBox>
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Keep the PC awake while copying" Description="The screen can still turn off." Keywords="sleep power">
-                            <ToggleSwitch IsOn="{x:Bind ViewModel.KeepAwake, Mode=TwoWay}" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Move settings to another PC" Description="The file includes folders and device names, but not the Wi-Fi PIN." Keywords="export import backup json">
-                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                <Button Content="Export" Click="Export_Click" />
-                                <Button Content="Import" Click="Import_Click" />
-                            </StackPanel>
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Reset settings" Description="Your files and history are not affected." Keywords="default restore">
-                            <Button Content="Reset" Click="Reset_Click" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="Diagnostic logs" Keywords="help troubleshooting support">
-                            <Button Content="Open folder" Click="Logs_Click" />
-                        </controls:SettingRow>
-                        <controls:SettingRow Header="iBackup" Description="{x:Bind ViewModel.Version}" Keywords="about version github">
-                            <HyperlinkButton Content="View on GitHub" NavigateUri="https://github.com/smile-plzz/iBackup-windows-software" />
-                        </controls:SettingRow>
-                    </StackPanel>
-                </Border>
+                    <!-- Notifications -->
+                    <Border Tag="notifications" Style="{StaticResource SurfaceCardStyle}">
+                        <StackPanel>
+                            <TextBlock Text="Notifications" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
+                            <controls:SettingRow Header="An automatic backup starts" Keywords="notify alert notification">
+                                <ToggleSwitch IsOn="{x:Bind ViewModel.NotifyStart, Mode=TwoWay}" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="A backup finishes" Keywords="notify alert notification complete">
+                                <ToggleSwitch IsOn="{x:Bind ViewModel.NotifyComplete, Mode=TwoWay}" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Something needs attention" Description="Errors, failed files, and locked devices" Keywords="notify alert notification problem">
+                                <ToggleSwitch IsOn="{x:Bind ViewModel.NotifyProblem, Mode=TwoWay}" />
+                            </controls:SettingRow>
+                        </StackPanel>
+                    </Border>
+
+                    <!-- General -->
+                    <Border Tag="general" Style="{StaticResource SurfaceCardStyle}">
+                        <StackPanel>
+                            <TextBlock Text="App" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
+                            <controls:SettingRow Header="Start with Windows" Description="iBackup waits in the notification area." Keywords="startup login boot">
+                                <ToggleSwitch IsOn="{x:Bind ViewModel.StartWithWindows, Mode=TwoWay}" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="When I close the window" Keywords="tray minimize quit exit background">
+                                <ComboBox SelectedIndex="{x:Bind ViewModel.CloseIndex, Mode=TwoWay}" MinWidth="180">
+                                    <x:String>Ask me</x:String>
+                                    <x:String>Keep running</x:String>
+                                    <x:String>Quit</x:String>
+                                </ComboBox>
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Keep the PC awake while copying" Description="The screen can still turn off." Keywords="sleep power">
+                                <ToggleSwitch IsOn="{x:Bind ViewModel.KeepAwake, Mode=TwoWay}" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Move settings to another PC" Description="The file includes folders and device names, but not the Wi-Fi PIN." Keywords="export import backup json">
+                                <StackPanel Orientation="Horizontal" Spacing="8">
+                                    <Button Content="Export" Click="Export_Click" />
+                                    <Button Content="Import" Click="Import_Click" />
+                                </StackPanel>
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Reset settings" Description="Your files and history are not affected." Keywords="default restore">
+                                <Button Content="Reset" Click="Reset_Click" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="Diagnostic logs" Keywords="help troubleshooting support">
+                                <Button Content="Open folder" Click="Logs_Click" />
+                            </controls:SettingRow>
+                            <controls:SettingRow Header="iBackup" Description="{x:Bind ViewModel.Version}" Keywords="about version github">
+                                <HyperlinkButton Content="View on GitHub" NavigateUri="https://github.com/smile-plzz/iBackup-windows-software" />
+                            </controls:SettingRow>
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
             </StackPanel>
-        </StackPanel>
+        </Grid>
     </ScrollViewer>
 </Page>

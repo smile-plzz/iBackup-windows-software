@@ -1,6 +1,7 @@
 namespace iBackup.App.ViewModels;
 
 using System.Collections.ObjectModel;
+using System.ComponentModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using iBackup.App.Helpers;
 using iBackup.Core.Interfaces;
@@ -26,7 +27,10 @@ public sealed record SessionItem(BackupSession Session)
     {
         get
         {
-            string text = $"{Session.NewFiles:N0} copied ({Format.Size(Session.TotalBytes)}), {Session.SkippedFiles:N0} already saved";
+            string replaced = Session.ReplacedFiles > 0 ? $", {Session.ReplacedFiles:N0} replaced" : string.Empty;
+            string identical = Session.IdenticalFiles > 0 ? $" ({Session.IdenticalFiles:N0} identical)" : string.Empty;
+            string text = $"{Session.NewFiles:N0} copied ({Format.Size(Session.TotalBytes)}{replaced}), {Session.SkippedFiles - Session.UnreachableFiles:N0} already saved{identical}";
+            text += Session.UnreachableFiles > 0 ? $", {Session.UnreachableFiles:N0} saved before but not reachable" : string.Empty;
             return Session.FailedFiles > 0 ? $"{text}, {Session.FailedFiles:N0} failed" : text;
         }
     }
@@ -97,12 +101,14 @@ public sealed partial class SessionViewModel(IManifestRepository repository, Mai
     public string RetryHint => CanRetry || !HasFailures
         ? string.Empty
         : Item!.Session.DeviceUdid.StartsWith("wifi:", StringComparison.Ordinal)
-            ? "Send these files again from the phone."
-            : "Connect this device to try these files again.";
+            ? "Send these files again from the iPhone."
+            : main.IsBusy ? "Wait for the current backup to finish, then try these files again."
+            : $"Connect {Item.Session.DeviceName} to try these files again.";
 
-    /// <summary>Loads one session.</summary>
+    /// <summary>Loads one session, and follows whether the device is ready for another try.</summary>
     public async Task LoadAsync(int sessionId)
     {
+        main.PropertyChanged += OnMainChanged;
         var sessions = await repository.GetBackupHistoryAsync(limit: int.MaxValue);
         Failures = await repository.GetFailuresAsync(sessionId);
         Files = await repository.GetSessionFilesAsync(sessionId);
@@ -110,10 +116,22 @@ public sealed partial class SessionViewModel(IManifestRepository repository, Mai
         OnPropertyChanged(string.Empty);
     }
 
+    /// <summary>Stops following the device when the page closes.</summary>
+    public void Close() => main.PropertyChanged -= OnMainChanged;
+
     /// <summary>Copies the failed files again.</summary>
     public Task RetryAsync() => main.StartSelectionAsync(Failures.Select(failure => failure.File).ToList());
 
     /// <summary>Creates a CSV of the files.</summary>
     public async Task<string> CreateCsvAsync() =>
         CsvReport.FromSessionFiles(await repository.GetSessionFilesAsync(Item!.Session.Id, int.MaxValue), Failures);
+
+    private void OnMainChanged(object? sender, PropertyChangedEventArgs e)
+    {
+        if (e.PropertyName is nameof(MainViewModel.Device) or nameof(MainViewModel.IsBusy))
+        {
+            OnPropertyChanged(nameof(CanRetry));
+            OnPropertyChanged(nameof(RetryHint));
+        }
+    }
 }

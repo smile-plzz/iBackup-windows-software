@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-24
+
+### Added
+- Send to iPhone: drop photos, videos, or folders on the app, then save them from the phone's browser. Optional one-tap saving over HTTPS.
+- Find moved files: point iBackup to a backup folder that was moved or renamed. Files are compared before the list is updated.
+- Second copy: keep a copy of the backup on another drive, updated after each backup.
+- Review duplicates: keep one of several identical files and move the rest to the Recycle Bin.
+- Safe to delete report: see which phone files have a checked copy on this PC. iBackup never deletes from the phone.
+- Edits made in the Photos app (`.AAE` files) are copied beside their photo.
+- "Copy these again" in Verify, for files on a lost drive and for changed files.
+
+### Changed
+- The same photo is saved once, over USB or Wi-Fi, and also when Windows gives the phone another ID or the database was lost.
+- A new version of a photo replaces the old one, which goes to the Recycle Bin. Both are kept when the PC copy was edited, or when the old file cannot be recycled.
+- Wi-Fi is now Transfer, with both directions on one page.
+- Failed files get a second try at the end of a backup, and History explains failures in plain language.
+- A scan lists each folder once instead of searching it again for every file.
+- Home says when saved copies cannot be reached, instead of counting them as being on the PC.
+- The license is MIT.
+
+### Fixed
+- The app started a thread every two seconds that never ended, and became slower over time.
+- Incomplete files were recorded as saved. Copies cut off by an older version are found and copied again.
+- Files are written to the drive completely before they are recorded.
+- A phone that disconnects during a scan is reported as disconnected.
+- Large requests from an unpaired device could use up the PC's memory.
+- Start with Windows stopped working after the app was moved, for example by an update. Opening the new copy now corrects it.
+- Screen readers get proper names for the rows of file lists.
+
 ## [0.3.0] - 2026-12-23
 
 ### Added
