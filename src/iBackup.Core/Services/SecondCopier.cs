@@ -220,6 +220,12 @@ public sealed class SecondCopier
         {
             if (await FindExistingAsync(run, file) is var (path, hash))
             {
+                if (!IsAsRecorded(file.MainPath, hash, records))
+                {
+                    run.Result.ChangedInMain++;
+                    return;
+                }
+
                 await RememberAsync(run, file, records, path, hash);
                 run.Result.AlreadyThere++;
                 return;
@@ -246,7 +252,9 @@ public sealed class SecondCopier
             return;
         }
 
-        bool isNewVersion = records.Exists(record => GetPhoto(record) == known.Photo && record.SourceSize != known.SourceSize);
+        // The record changes only when a backup stores the photo again. Without a fingerprint, a size has to show that.
+        bool isNewVersion = records.Exists(record => GetPhoto(record) == known.Photo
+            && (record.SourceSize != known.SourceSize || record.FileSize != known.FileSize || (record.Sha256Hash != null && record.Sha256Hash != known.Sha256Hash)));
         await CopyAsync(run, file, records, index, current, older: isCopyIntact && isNewVersion && known.Photo.Length > 0 ? current : null);
     }
 
@@ -256,7 +264,7 @@ public sealed class SecondCopier
     private static async Task<(string Path, string Hash)?> FindExistingAsync(Run run, PendingFile file)
     {
         string? mainHash = null;
-        foreach (string path in BackupStore.NumberedNames(run.GetPath(file.Relative)).TakeWhile(File.Exists))
+        foreach (string path in BackupStore.FindNumberedFiles(run.GetPath(file.Relative)))
         {
             if (new FileInfo(path).Length != file.Size || run.IsClaimedByOther(path, file.MainPath))
             {
@@ -303,14 +311,14 @@ public sealed class SecondCopier
                 throw new IOException($"The copy of {Path.GetFileName(file.MainPath)} did not match after writing. The drive may be failing.");
             }
 
+            if (!IsAsRecorded(file.MainPath, hash, records))
+            {
+                run.Result.ChangedInMain++;
+                return;
+            }
+
             if (older != null)
             {
-                if (!IsAsRecorded(file.MainPath, hash, records))
-                {
-                    run.Result.ChangedInMain++;
-                    return;
-                }
-
                 run.Token.ThrowIfCancellationRequested();
                 if (MoveOlderAway(older))
                 {

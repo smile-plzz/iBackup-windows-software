@@ -223,6 +223,46 @@ public sealed class SecondCopyTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task DamagedMainFile_NeverBecomesTheSecondCopy()
+    {
+        var copied = await _files.AddAsync("IMG_0001.JPG", "good");
+        var thereAlready = await _files.AddAsync("IMG_0002.JPG", "good");
+        await File.WriteAllTextAsync(copied.DestPath, "damaged");
+        await File.WriteAllTextAsync(thereAlready.DestPath, "damaged");
+        await File.WriteAllTextAsync(Path.Combine(Second, "IMG_0002.JPG"), "damaged");
+
+        (await RunAsync()).Should().BeEquivalentTo(new { ChangedInMain = 2, Copied = 0, AlreadyThere = 0 });
+
+        SavedFiles.List(Second).Should().Equal("IMG_0002.JPG");
+        (await _database.Repository.GetSecondCopiesAsync(Second)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task FilesThatAreThereAlready_AreRecognized_WhenANumberIsMissing()
+    {
+        await _files.AddAsync("IMG_0001.JPG", "one");
+        await File.WriteAllTextAsync(Path.Combine(Second, "IMG_0001-2.JPG"), "one");
+
+        (await RunAsync()).Should().BeEquivalentTo(new { AlreadyThere = 1, Copied = 0 });
+    }
+
+    [Theory]
+    [InlineData("same!")]
+    [InlineData("the whole file")]
+    public async Task RepairedFile_WithTheSameListedSize_TakesThePlaceOfItsOldCopy(string content)
+    {
+        var old = await _files.AddAsync("IMG_0001.JPG", "first", listedSize: 14);
+        await RunAsync();
+        await File.WriteAllTextAsync(old.DestPath, content);
+        await _files.RecordAsync(old.DestPath, "IMG_0001.JPG", listedSize: 14);
+
+        (await RunAsync()).Should().BeEquivalentTo(new { Copied = 1, Replaced = 1, KeptBoth = 0 });
+
+        SavedFiles.List(Second).Should().Equal("IMG_0001.JPG");
+        (await ReadAsync("IMG_0001.JPG")).Should().Be(content);
+    }
+
+    [Fact]
     public async Task MovedMainFolder_NeedsNoNewCopies()
     {
         await _files.AddAsync(@"2026\IMG_0001.JPG", "one");
