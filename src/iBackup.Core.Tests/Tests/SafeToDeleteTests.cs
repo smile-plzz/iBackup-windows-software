@@ -30,7 +30,7 @@ public sealed class SafeToDeleteTests : IAsyncLifetime
     public async Task OnlyFilesWithACheckedAndCompleteCopy_AreSafe()
     {
         var good = await _files.AddAsync("good.jpg", "good");
-        var converted = await _files.AddAsync("converted.heic", "converted to JPEG", listedSize: 9);
+        var converted = await AddBytesAsync("converted.heic", SampleFiles.Jpeg, listedSize: 9);
         var missing = await _files.AddAsync("missing.jpg", "x");
         File.Delete(missing.DestPath);
         var changed = await _files.AddAsync("changed.jpg", "before");
@@ -123,6 +123,27 @@ public sealed class SafeToDeleteTests : IAsyncLifetime
 
         csv.Split("\r\n")[1].Should().Be($"good.jpg,Yes,,2026-10-01 12:00:00,4,/DCIM/good.jpg,{good.DestPath},4,2026-10-01 12:00:00");
         csv.Should().Contain("never.jpg,No,NotSaved,");
+    }
+
+    [Fact]
+    public async Task CopyWhoseSizeProvesNothing_IsNotSafe()
+    {
+        var unknownSize = await AddBytesAsync("unknown.jpg", SampleFiles.Jpeg, listedSize: 0);
+        var empty = await AddBytesAsync("empty.jpg", [], listedSize: 0);
+        var cutOff = await AddBytesAsync("cut.jpg", SampleFiles.Jpeg[..^2], listedSize: 300);
+        var notJudged = await AddBytesAsync("other.gif", new byte[500], listedSize: 300);
+
+        var items = await CheckAsync(Listed(unknownSize), Listed(empty), Listed(cutOff), Listed(notJudged));
+
+        items.Should().OnlyContain(item => !item.IsSafe);
+    }
+
+    private async Task<BackupFileRecord> AddBytesAsync(string name, byte[] content, long listedSize)
+    {
+        string path = Path.Combine(_files.Main, name);
+        Directory.CreateDirectory(_files.Main);
+        await File.WriteAllBytesAsync(path, content);
+        return await _files.RecordAsync(path, name, listedSize: listedSize);
     }
 
     private Task<IReadOnlyList<SafeToDeleteItem>> CheckAsync(params ScannedFile[] files) => _checker.CheckAsync("phone", files);

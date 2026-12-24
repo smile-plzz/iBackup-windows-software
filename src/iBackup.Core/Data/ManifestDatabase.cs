@@ -31,6 +31,7 @@ public static class ManifestDatabase
             status TEXT NOT NULL DEFAULT 'complete',
             source_size INTEGER NOT NULL DEFAULT 0,
             session_id INTEGER,
+            is_checked INTEGER NOT NULL DEFAULT 0,
             UNIQUE(device_udid, source_path, creation_date, source_size)
         );
         """;
@@ -150,6 +151,7 @@ public static class ManifestDatabase
             Execute(connection, transaction, CreateFilesTableSql);
         }
 
+        AddColumn(connection, transaction, "backed_up_files", "is_checked", "INTEGER NOT NULL DEFAULT 0");
         AddColumn(connection, transaction, "backup_sessions", "error_message", "TEXT");
         AddColumn(connection, transaction, "backup_sessions", "replaced_files", "INTEGER NOT NULL DEFAULT 0");
         AddColumn(connection, transaction, "backup_sessions", "identical_files", "INTEGER NOT NULL DEFAULT 0");

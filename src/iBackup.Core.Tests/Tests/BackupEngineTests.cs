@@ -55,7 +55,7 @@ public sealed class BackupEngineTests : IAsyncLifetime
     public async Task SecondRun_SkipsFilesThatChangedSizeWhileCopying()
     {
         // iOS can convert HEIC to JPEG during the transfer, so the stored size differs from the listed size.
-        _phone.Add("IMG_0001.HEIC", content: new byte[500], listedSize: 300);
+        _phone.Add("IMG_0001.HEIC", SampleFiles.Jpeg, listedSize: 300);
 
         await _engine.StartBackupAsync(Device, Settings);
         var second = await _engine.StartBackupAsync(Device, Settings);
@@ -310,10 +310,10 @@ public sealed class BackupEngineTests : IAsyncLifetime
 
         var similar = file with { FileSize = file.FileSize + 1 };
 
-        (await _database.Repository.IsFileBackedUpAsync("other-id", file)).Should().BeTrue();
-        (await _database.Repository.IsFileBackedUpAsync("other-id", similar)).Should().BeFalse();
-        (await _database.Repository.IsFileBackedUpAsync("other-id", file with { CreationDate = file.CreationDate.AddSeconds(1) })).Should().BeFalse();
-        (await _database.Repository.IsFileBackedUpAsync("other-id", file with { FileName = "IMG_0002.JPG" })).Should().BeFalse();
+        (await _database.IsSavedAsync("other-id", file)).Should().BeTrue();
+        (await _database.IsSavedAsync("other-id", similar)).Should().BeFalse();
+        (await _database.IsSavedAsync("other-id", file with { CreationDate = file.CreationDate.AddSeconds(1) })).Should().BeFalse();
+        (await _database.IsSavedAsync("other-id", file with { FileName = "IMG_0002.JPG" })).Should().BeFalse();
     }
 
     [Fact]
@@ -760,7 +760,7 @@ public sealed class BackupEngineTests : IAsyncLifetime
         _phone.Transfers.Should().Be(2);
         SavedFiles().Should().BeEmpty();
         (await _database.Repository.GetFailuresAsync(session.Id)).Should().ContainSingle().Which.Reason.Should().Contain("Only 498 B of 4.9 KB arrived").And.Contain("Keep Originals");
-        (await _database.Repository.IsFileBackedUpAsync(Device.Udid, file)).Should().BeFalse();
+        (await _database.IsSavedAsync(Device.Udid, file)).Should().BeFalse();
     }
 
     [Fact]
@@ -902,6 +902,143 @@ public sealed class BackupEngineTests : IAsyncLifetime
         File.Exists(Path.Combine(MonthFolder, "IMG_0001.AAE")).Should().BeTrue();
     }
 
+    [Theory]
+    [InlineData(0)]
+    [InlineData(5)]
+    public async Task ListedSizeZero_IsAFailure_WhenTheFileIsEmptyOrCutOff(int received)
+    {
+        _phone.Add("IMG_0001.JPG", SampleFiles.Jpeg);
+        await BackUpAsync();
+        var broken = _phone.Add("IMG_0001.JPG", SampleFiles.Jpeg[..received], listedSize: 0);
+
+        // Without a date too, as when the phone could not describe the file.
+        _phone.Add("IMG_0002.JPG", SampleFiles.Jpeg[..received], listedSize: 0, created: DateTime.UnixEpoch);
+
+        var session = await BackUpAsync();
+
+        session.Should().BeEquivalentTo(new { NewFiles = 0, ReplacedFiles = 0, FailedFiles = 2 });
+        await ShouldHaveOnlyAsync(SampleFiles.Jpeg);
+        (await _database.Repository.FindCopiesAsync(Device.Udid, broken)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ListedSizeZero_IsKeptWhenComplete_ButReplacesNothing()
+    {
+        _phone.Add("IMG_0001.JPG", [1, 1]);
+        await BackUpAsync();
+        _phone.Add("IMG_0001.JPG", SampleFiles.Jpeg, listedSize: 0);
+
+        var session = await BackUpAsync();
+        var again = await BackUpAsync();
+
+        session.Should().BeEquivalentTo(new { NewFiles = 1, ReplacedFiles = 0 });
+        again.SkippedFiles.Should().Be(1);
+        await ShouldHaveBothAsync([1, 1], SampleFiles.Jpeg);
+    }
+
+    [Theory]
+    [InlineData("IMG_0001.JPG")]
+    [InlineData("IMG_0001.HEIC")]
+    public async Task FileLargerThanListed_IsAFailure_WhenItIsNotComplete(string name)
+    {
+        byte[] good = [1, 1];
+        _phone.Add(name, good);
+        await BackUpAsync();
+        var file = _phone.Add(name, name.EndsWith("JPG") ? SampleFiles.Jpeg[..^2] : new byte[500], listedSize: 300);
+
+        var session = await BackUpAsync();
+
+        session.Should().BeEquivalentTo(new { NewFiles = 0, FailedFiles = 1 });
+        (await _database.Repository.GetFailuresAsync(session.Id)).Should().ContainSingle().Which.Reason.Should().NotBeEmpty();
+        SavedFiles().Should().Equal(name);
+        _database.Bin.Files.Should().BeEmpty();
+        (await _database.Repository.FindCopiesAsync(Device.Udid, file)).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task FileLargerThanListed_ThatCannotBeJudged_IsKeptBesideTheOldOne()
+    {
+        _phone.Add("IMG_0001.GIF", [1, 1]);
+        await BackUpAsync();
+        _phone.Add("IMG_0001.GIF", new byte[500], listedSize: 300);
+
+        var session = await BackUpAsync();
+        var again = await BackUpAsync();
+
+        session.Should().BeEquivalentTo(new { NewFiles = 1, ReplacedFiles = 0, FailedFiles = 0 });
+        again.Should().BeEquivalentTo(new { NewFiles = 0, SkippedFiles = 1 });
+        SavedFiles().Should().Equal("IMG_0001-1.GIF", "IMG_0001.GIF");
+    }
+
+    [Fact]
+    public async Task ConvertedFile_LargerThanListed_ReplacesTheOldOne()
+    {
+        _phone.Add("IMG_0001.HEIC", [1, 1]);
+        await BackUpAsync();
+        _phone.Add("IMG_0001.HEIC", SampleFiles.Jpeg, listedSize: 300);
+
+        (await BackUpAsync()).ReplacedFiles.Should().Be(1);
+
+        SavedFiles().Should().Equal("IMG_0001.HEIC");
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CutOffCopyFromAnOlderRelease_IsRepaired_AndTheBadFileIsRecycledOrKept(bool hasBin)
+    {
+        _phone.Add("IMG_0001.JPG", SampleFiles.Jpeg);
+        await RecordOldCopyAsync("IMG_0001.JPG", SampleFiles.Jpeg[..100], listedSize: SampleFiles.Jpeg.Length);
+        _database.Bin.OnRecycle = _ => hasBin;
+
+        var session = await BackUpAsync();
+        var again = await BackUpAsync();
+
+        session.Should().BeEquivalentTo(new { NewFiles = 1, ReplacedFiles = hasBin ? 1 : 0, FailedFiles = 0 });
+        again.Should().BeEquivalentTo(new { NewFiles = 0, SkippedFiles = 1 });
+        SavedFiles().Should().Equal(hasBin ? ["IMG_0001.JPG"] : ["IMG_0001-1.JPG", "IMG_0001.JPG"]);
+        (await RecordsAsync()).Should().ContainSingle().Which.FileSize.Should().Be(SampleFiles.Jpeg.Length);
+        (await File.ReadAllBytesAsync((await RecordsAsync())[0].DestPath)).Should().Equal(SampleFiles.Jpeg);
+    }
+
+    [Fact]
+    public async Task ConvertedCopyFromAnOlderRelease_IsCheckedOnce_AndNotCopiedAgain()
+    {
+        _phone.Add("IMG_0001.HEIC", SampleFiles.Jpeg, listedSize: 5000);
+        string path = await RecordOldCopyAsync("IMG_0001.HEIC", SampleFiles.Jpeg, listedSize: 5000);
+
+        (await BackUpAsync()).Should().BeEquivalentTo(new { NewFiles = 0, SkippedFiles = 1 });
+
+        // The file is not opened again, so a program that uses it does not matter now.
+        await using (new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            (await BackUpAsync()).Should().BeEquivalentTo(new { NewFiles = 0, SkippedFiles = 1 });
+        }
+
+        _phone.Transfers.Should().Be(0);
+    }
+
+    /// <summary>Leaves a file and a record as version 0.3.0 did, which kept incomplete files.</summary>
+    private async Task<string> RecordOldCopyAsync(string name, byte[] content, long listedSize)
+    {
+        string path = Path.Combine(MonthFolder, name);
+        Directory.CreateDirectory(MonthFolder);
+        await File.WriteAllBytesAsync(path, content);
+        await _database.Repository.RecordBackupAsync(new BackupFileRecord
+        {
+            DeviceUdid = Device.Udid,
+            SourcePath = "/DCIM/" + name,
+            DestPath = path,
+            FileName = name,
+            FileSize = content.Length,
+            SourceSize = listedSize,
+            CreationDate = new DateTime(2026, 10, 1, 12, 0, 0),
+            BackupDate = DateTime.UtcNow,
+            SessionId = 0
+        });
+        return path;
+    }
+
     private Task<BackupSession> BackUpAsync() => _engine.StartBackupAsync(Device, Settings);
 
     private string[] SavedFiles() =>
@@ -972,7 +1109,8 @@ public sealed class BackupEngineTests : IAsyncLifetime
             long? listedSize = null,
             DateTime? created = null,
             string folder = "DCIM",
-            (string Name, byte[] Content)[]? edits = null)
+            (string Name, byte[] Content)[]? edits = null,
+            DateTime? modified = null)
         {
             content ??= Guid.NewGuid().ToByteArray();
             var file = Describe(name, listedSize ?? content.Length);
@@ -991,7 +1129,7 @@ public sealed class BackupEngineTests : IAsyncLifetime
             return file;
 
             ScannedFile Describe(string fileName, long size) => new(
-                $"/{folder}/{fileName}", fileName, size, created ?? new DateTime(2026, 10, 1, 12, 0, 0), null, MediaTypeHelper.DetermineMediaType(fileName));
+                $"/{folder}/{fileName}", fileName, size, created ?? new DateTime(2026, 10, 1, 12, 0, 0), modified, MediaTypeHelper.DetermineMediaType(fileName));
         }
 
         public void SetContent(ScannedFile file, byte[] content) => _contents[file.SourcePath] = content;

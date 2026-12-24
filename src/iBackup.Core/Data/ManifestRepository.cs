@@ -15,7 +15,7 @@ public sealed class ManifestRepository : IManifestRepository
     private const string Iso8601Format = "o";
     private const string FileColumns =
         "id, device_udid, source_path, dest_path, file_name, file_size, creation_date, modification_date, " +
-        "sha256_hash, media_type, backup_date, status, source_size, session_id";
+        "sha256_hash, media_type, backup_date, status, source_size, session_id, is_checked";
 
     private const string SessionColumns =
         "id, device_udid, device_name, started_at, completed_at, total_files, new_files, skipped_files, " +
@@ -40,16 +40,6 @@ public sealed class ManifestRepository : IManifestRepository
     {
         _logger.LogInformation("Initializing manifest database.");
         await ManifestDatabase.CreateDatabaseAsync();
-    }
-
-    /// <inheritdoc/>
-    public async Task<bool> IsFileBackedUpAsync(string deviceUdid, ScannedFile file)
-    {
-        var matches = await FindCopiesAsync(deviceUdid, file);
-
-        // Someone who deletes a copy on the PC does not want it back on every backup, so this device's own record is
-        // enough. A record from another device id counts only while its file is really there.
-        return matches.Exists(match => match.DeviceUdid == deviceUdid) || matches.Exists(match => File.Exists(match.DestPath));
     }
 
     /// <inheritdoc/>
@@ -101,6 +91,9 @@ public sealed class ManifestRepository : IManifestRepository
         await SaveRecordAsync(connection, transaction, record);
         await transaction.CommitAsync();
     }
+
+    /// <inheritdoc/>
+    public Task MarkCheckedAsync(int recordId) => ExecuteAsync("UPDATE backed_up_files SET is_checked = 1 WHERE id = @id;", ("@id", recordId));
 
     /// <inheritdoc/>
     public Task MarkMissingAsync(string destPath) => ExecuteAsync(
@@ -418,10 +411,10 @@ public sealed class ManifestRepository : IManifestRepository
             """
             INSERT INTO backed_up_files (
                 device_udid, source_path, dest_path, file_name, file_size, creation_date, modification_date,
-                sha256_hash, media_type, backup_date, status, source_size, session_id
+                sha256_hash, media_type, backup_date, status, source_size, session_id, is_checked
             ) VALUES (
                 @device_udid, @source_path, @dest_path, @file_name, @file_size, @creation_date, @modification_date,
-                @sha256_hash, @media_type, @backup_date, @status, @source_size, @session_id
+                @sha256_hash, @media_type, @backup_date, @status, @source_size, @session_id, @is_checked
             )
             ON CONFLICT(device_udid, source_path, creation_date, source_size) DO UPDATE SET
                 dest_path = excluded.dest_path,
@@ -432,7 +425,8 @@ public sealed class ManifestRepository : IManifestRepository
                 media_type = excluded.media_type,
                 backup_date = excluded.backup_date,
                 status = excluded.status,
-                session_id = excluded.session_id
+                session_id = excluded.session_id,
+                is_checked = excluded.is_checked
             RETURNING id;
             """,
             [
@@ -445,7 +439,8 @@ public sealed class ManifestRepository : IManifestRepository
                 ("@backup_date", Format(record.BackupDate)),
                 ("@status", record.Status.ToString()),
                 ("@source_size", record.SourceSize),
-                ("@session_id", record.SessionId)
+                ("@session_id", record.SessionId),
+                ("@is_checked", record.IsChecked)
             ]);
         command.Transaction = transaction;
         record.Id = Convert.ToInt32(await command.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
@@ -570,7 +565,8 @@ public sealed class ManifestRepository : IManifestRepository
         BackupDate = ParseDate(reader.GetString(10)),
         Status = ParseEnum(reader.GetString(11), BackupStatus.Complete),
         SourceSize = reader.GetInt64(12),
-        SessionId = reader.IsDBNull(13) ? null : reader.GetInt32(13)
+        SessionId = reader.IsDBNull(13) ? null : reader.GetInt32(13),
+        IsChecked = reader.GetBoolean(14)
     };
 
     private static BackupSession ParseSession(SqliteDataReader reader) => new()

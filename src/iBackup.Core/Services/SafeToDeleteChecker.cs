@@ -28,6 +28,9 @@ public enum NotSafeReason
     /// <summary>The PC file is smaller than the phone listed, so it may be cut off.</summary>
     CopySmaller,
 
+    /// <summary>The size does not show that the copy is whole: the phone listed none, or another one than the copy has.</summary>
+    SizeNotConfirmed,
+
     /// <summary>No fingerprint was recorded, so the content cannot be checked.</summary>
     NoFingerprint,
 
@@ -117,10 +120,7 @@ public sealed partial class SafeToDeleteChecker(IManifestRepository repository, 
                     states[key] = reason = await CheckCopyAsync(copy, ct);
                 }
 
-                if (reason == null && new FileInfo(copy.DestPath).Length < file.FileSize)
-                {
-                    reason = NotSafeReason.CopySmaller;
-                }
+                reason ??= CheckSize(copy, file.FileSize);
             }
 
             if (reason == null)
@@ -147,6 +147,22 @@ public sealed partial class SafeToDeleteChecker(IManifestRepository repository, 
             }
 
             return await BackupEngine.ComputeFileHashAsync(copy.DestPath, ct) == copy.Sha256Hash ? null : NotSafeReason.CopyChanged;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return NotSafeReason.CopyUnreadable;
+        }
+    }
+
+    private static NotSafeReason? CheckSize(BackupFileRecord copy, long listed)
+    {
+        try
+        {
+            long size = new FileInfo(copy.DestPath).Length;
+            return listed <= 0 || size == 0 ? NotSafeReason.SizeNotConfirmed
+                : size < listed ? NotSafeReason.CopySmaller
+                : size > listed && MediaFileCheck.Check(copy.DestPath) != FileCheck.Complete ? NotSafeReason.SizeNotConfirmed
+                : null;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

@@ -133,7 +133,7 @@ public sealed class StorageTests : IDisposable
         phone.Rules.Should().BeNull("copied rules were never a choice made for this device");
 
         var file = new ScannedFile("/1", "IMG_0001.HEIC", 10, new DateTime(2026, 10, 1), null, MediaType.Photo);
-        (await Repository.IsFileBackedUpAsync("phone", file)).Should().BeTrue();
+        (await _database.IsSavedAsync("phone", file)).Should().BeTrue();
         Directory.GetFiles(_database.Folder, "*.bak").Should().ContainSingle();
     }
 

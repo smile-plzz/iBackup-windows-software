@@ -175,8 +175,10 @@ public sealed class BackupStore(IManifestRepository repository, IRecycleBin recy
             return null;
         }
 
-        // When iOS converts a file, it usually gets larger. A file smaller than listed may be cut off, so it never replaces a good one.
-        string? reason = record.FileSize < record.SourceSize ? "the new version is smaller than the device reported"
+        // When iOS converts a file, it usually gets larger. A file smaller than listed may be cut off, so it never replaces another one.
+        string? reason = record.SourceSize <= 0 ? "the device reported no size for the new version"
+            : record.FileSize < record.SourceSize ? "the new version is smaller than the device reported"
+            : record.FileSize > record.SourceSize && !record.IsChecked ? "the new version could not be checked"
             : (await repository.FindByPathAsync(old.DestPath)).Exists(other => !IsSamePhoto(other, record)) ? "another record uses it"
             : !await IsUnchangedAsync(old, ct) ? "it was changed on this PC"
             : null;
@@ -265,7 +267,8 @@ public sealed class BackupStore(IManifestRepository repository, IRecycleBin recy
         MediaType = record.MediaType,
         BackupDate = record.BackupDate,
         Status = record.Status,
-        SessionId = record.SessionId
+        SessionId = record.SessionId,
+        IsChecked = record.IsChecked
     };
 
     /// <summary>

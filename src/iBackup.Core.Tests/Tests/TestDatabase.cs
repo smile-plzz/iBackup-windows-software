@@ -2,6 +2,7 @@ namespace iBackup.Core.Tests.Tests;
 
 using iBackup.Core.Data;
 using iBackup.Core.Interfaces;
+using iBackup.Core.Models;
 using iBackup.Core.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -39,6 +40,10 @@ public sealed class TestDatabase : IDisposable
     public FakeRecycleBin Bin { get; } = new();
 
     public BackupStore Store { get; }
+
+    /// <summary>Tells whether the next backup would skip a file.</summary>
+    public async Task<bool> IsSavedAsync(string deviceUdid, ScannedFile file) =>
+        await new SavedCheck(Repository).CheckAsync(deviceUdid, file) != SavedState.NotSaved;
 
     public void Dispose()
     {

@@ -194,7 +194,7 @@ public sealed class DeviceAccessTests : IDisposable
     private bool IsComplete(byte[] content)
     {
         File.WriteAllBytes(_file, content);
-        return MediaFileCheck.IsComplete(_file);
+        return MediaFileCheck.Check(_file) == FileCheck.Complete;
     }
 }
 

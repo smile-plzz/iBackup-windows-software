@@ -107,6 +107,7 @@ public sealed class BackupEngine : IBackupEngine
         {
             var items = new List<PreviewItem>();
             var seen = new HashSet<object>();
+            var savedCheck = new SavedCheck(_manifestRepository);
             await foreach (var file in _mediaScanner.ScanMediaFilesAsync(device, token))
             {
                 if (!seen.Add(file.Identity))
@@ -114,7 +115,7 @@ public sealed class BackupEngine : IBackupEngine
                     continue;
                 }
 
-                bool saved = await _manifestRepository.IsFileBackedUpAsync(device.Udid, file);
+                bool saved = await savedCheck.CheckAsync(device.Udid, file) != SavedState.NotSaved;
                 items.Add(new PreviewItem(file, saved));
                 if (items.Count % 25 == 0)
                 {
@@ -323,10 +324,11 @@ public sealed class BackupEngine : IBackupEngine
             .ToList();
         session.TotalFiles = items.Count;
         var pending = new List<CopyItem>();
+        var savedCheck = new SavedCheck(_manifestRepository);
         foreach (var item in items)
         {
             token.ThrowIfCancellationRequested();
-            if (await _manifestRepository.IsFileBackedUpAsync(device.Udid, item.File))
+            if (await savedCheck.CheckAsync(device.Udid, item.File) != SavedState.NotSaved)
             {
                 session.SkippedFiles++;
             }
@@ -495,18 +497,12 @@ public sealed class BackupEngine : IBackupEngine
                 return new CopyFailure(result.ErrorMessage ?? DeviceErrors.NotSent);
             }
 
-            if (result.BytesTransferred == 0 && file.FileSize > 0)
+            var check = result.BytesTransferred == file.FileSize || result.BytesTransferred == 0
+                ? FileCheck.Unknown
+                : MediaFileCheck.Check(received, file.FileName);
+            if (FindProblem(item, result.BytesTransferred, check) is { } problem)
             {
-                return new CopyFailure(DeviceErrors.EmptyFile);
-            }
-
-            if (result.BytesTransferred < file.FileSize && !IsConverted(item, received, result.BytesTransferred))
-            {
-                return new CopyFailure(DeviceErrors.DescribeShortCopy(result.BytesTransferred, file.FileSize))
-                {
-                    Kind = ShortCopy,
-                    Received = result.BytesTransferred
-                };
+                return problem;
             }
 
             if (rules.KeepOriginalDates && file.HasKnownDate)
@@ -526,7 +522,8 @@ public sealed class BackupEngine : IBackupEngine
                 MediaType = file.MediaType,
                 BackupDate = DateTime.UtcNow,
                 Status = BackupStatus.Complete,
-                SessionId = session.Id
+                SessionId = session.Id,
+                IsChecked = check == FileCheck.Complete
             };
             var outcome = await _store.SaveAsync(received, destination, record, rules.VerifyIntegrity, token);
             session.Count(outcome, record.FileSize);
@@ -547,20 +544,37 @@ public sealed class BackupEngine : IBackupEngine
     }
 
     /// <summary>
-    /// Decides whether a file that is smaller than listed is complete after all, because iOS converted it. That takes two
-    /// transfers with the same length, and a file whose own structure is intact.
+    /// Compares what arrived with the listed size, and returns why the file cannot be kept. Another size is normal when iOS
+    /// converts a file, but then its own structure must be intact.
     /// </summary>
-    private bool IsConverted(CopyItem item, string received, long bytes)
+    private CopyFailure? FindProblem(CopyItem item, long bytes, FileCheck check)
     {
-        if (item.Failure?.Received != bytes || !MediaFileCheck.IsComplete(received))
+        long listed = item.File.FileSize;
+        if (bytes == 0)
         {
-            return false;
+            return new CopyFailure(DeviceErrors.EmptyFile);
+        }
+
+        if (bytes == listed)
+        {
+            return null;
+        }
+
+        // A smaller file must also arrive twice with the same length.
+        if (bytes < listed && (check != FileCheck.Complete || item.Failure?.Received != bytes))
+        {
+            return new CopyFailure(DeviceErrors.DescribeShortCopy(bytes, listed)) { Kind = ShortCopy, Received = bytes };
+        }
+
+        // Without a listed size, nothing else says that the file is whole.
+        if (check == FileCheck.Incomplete || (listed <= 0 && check != FileCheck.Complete))
+        {
+            return new CopyFailure(DeviceErrors.Damaged);
         }
 
         _logger.LogInformation(
-            "Kept {File}: {Bytes} bytes arrived twice instead of the listed {Listed}, and the file is complete.",
-            item.File.FileName, bytes, item.File.FileSize);
-        return true;
+            "Kept {File}: {Bytes} bytes arrived instead of the listed {Listed}. Structure: {Check}.", item.File.FileName, bytes, listed, check);
+        return null;
     }
 
     /// <summary>

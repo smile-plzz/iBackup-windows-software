@@ -1,5 +1,7 @@
 namespace iBackup.Core.Models;
 
+using iBackup.Core.Services;
+
 /// <summary>
 /// Represents a persistent record of a file backed up to the local destination.
 /// </summary>
@@ -69,6 +71,12 @@ public class BackupFileRecord
     /// Gets or sets the size the device reported. It can differ from the stored size when iOS converts media while copying.
     /// </summary>
     public long SourceSize { get; set; }
+
+    /// <summary>
+    /// Gets or sets a value indicating whether <see cref="MediaFileCheck"/> found the file complete. It is needed only when the
+    /// stored size differs from the listed one.
+    /// </summary>
+    public bool IsChecked { get; set; }
 
     /// <summary>
     /// Gets or sets the session that copied the file, if known.

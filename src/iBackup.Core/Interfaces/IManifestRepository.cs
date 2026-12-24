@@ -11,14 +11,8 @@ public interface IManifestRepository
     Task InitializeAsync();
 
     /// <summary>
-    /// Checks whether a device file already has a complete copy on record. The same name, capture date, and size count on
-    /// any device id. A file without a known date is recognized only by its path on the same device.
-    /// </summary>
-    Task<bool> IsFileBackedUpAsync(string deviceUdid, ScannedFile file);
-
-    /// <summary>
-    /// Finds the complete records that <see cref="IsFileBackedUpAsync"/> recognizes a device file by, whether or not
-    /// their PC files still exist.
+    /// Finds the complete records of a device file, whether or not their PC files still exist. The same name, capture date,
+    /// and size count on any device id. A file without a known date is recognized only by its path on the same device.
     /// </summary>
     Task<List<BackupFileRecord>> FindCopiesAsync(string deviceUdid, ScannedFile file);
 
@@ -29,6 +23,9 @@ public interface IManifestRepository
 
     /// <summary>Records a new version, and removes the records of the same photo that point to the replaced file, in one step.</summary>
     Task RecordReplacementAsync(BackupFileRecord record, string replacedPath);
+
+    /// <summary>Remembers that a stored file is complete although its size differs from the listed one.</summary>
+    Task MarkCheckedAsync(int recordId);
 
     /// <summary>Marks every record of a PC file as missing, so the file is copied again.</summary>
     Task MarkMissingAsync(string destPath);

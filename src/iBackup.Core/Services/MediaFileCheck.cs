@@ -3,6 +3,21 @@ namespace iBackup.Core.Services;
 using System.Buffers.Binary;
 
 /// <summary>
+/// What the structure of a file says about its end.
+/// </summary>
+public enum FileCheck
+{
+    /// <summary>The file reaches its own end.</summary>
+    Complete,
+
+    /// <summary>The file is cut off or damaged.</summary>
+    Incomplete,
+
+    /// <summary>This kind of file cannot be judged.</summary>
+    Unknown
+}
+
+/// <summary>
 /// Checks cheaply whether a photo or video file reaches its own end. It reads a few bytes, not the picture.
 /// </summary>
 public static class MediaFileCheck
@@ -14,29 +29,37 @@ public static class MediaFileCheck
     private static readonly byte[] PngEnd = [0, 0, 0, 0, (byte)'I', (byte)'E', (byte)'N', (byte)'D', 0xAE, 0x42, 0x60, 0x82];
 
     /// <summary>
-    /// Returns true only when the file is a JPEG, PNG, HEIC, MOV, or MP4 with an intact structure. The content decides,
-    /// because iOS can send a JPEG under a HEIC name. Any other or doubtful file returns false.
+    /// Judges JPEG, PNG, HEIC, MOV, and MP4 files. The content decides, because iOS can send a JPEG under a HEIC name.
     /// </summary>
-    public static bool IsComplete(string path)
+    /// <param name="path">The file.</param>
+    /// <param name="name">Its real name, when the file still has a temporary one.</param>
+    public static FileCheck Check(string path, string? name = null)
     {
+        // Something else under the name of a known type is damaged, for example a file full of zeros.
+        var other = Path.GetExtension(name ?? path).ToUpperInvariant() is ".JPG" or ".JPEG" or ".PNG" or ".HEIC" or ".HEIF" or ".MOV" or ".MP4" or ".M4V"
+            ? FileCheck.Incomplete
+            : FileCheck.Unknown;
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
         Span<byte> start = stackalloc byte[12];
         if (stream.ReadAtLeast(start, start.Length, throwOnEndOfStream: false) < start.Length)
         {
-            return false;
+            return other;
         }
 
         if (start[0] == 0xFF && start[1] == 0xD8)
         {
-            return EndsLikeJpeg(stream);
+            return EndsLikeJpeg(stream) ? FileCheck.Complete : FileCheck.Incomplete;
         }
 
         if (start[..PngSignature.Length].SequenceEqual(PngSignature))
         {
-            return ReadEnd(stream, PngEnd.Length).AsSpan().SequenceEqual(PngEnd);
+            return ReadEnd(stream, PngEnd.Length).AsSpan().SequenceEqual(PngEnd) ? FileCheck.Complete : FileCheck.Incomplete;
         }
 
-        return HasWholeBoxes(stream);
+        var type = start.Slice(4, 4);
+        return type.SequenceEqual("ftyp"u8) || type.SequenceEqual("wide"u8) || type.SequenceEqual("mdat"u8) || type.SequenceEqual("moov"u8)
+            ? CheckBoxes(stream)
+            : other;
     }
 
     private static bool EndsLikeJpeg(FileStream stream)
@@ -48,7 +71,7 @@ public static class MediaFileCheck
     /// <summary>
     /// Walks the top-level boxes of an ISO media file (HEIC, MOV, MP4). They must fill the file exactly.
     /// </summary>
-    private static bool HasWholeBoxes(FileStream stream)
+    private static FileCheck CheckBoxes(FileStream stream)
     {
         bool hasIndex = false;
         bool hasData = false;
@@ -60,26 +83,26 @@ public static class MediaFileCheck
             int read = stream.ReadAtLeast(header, header.Length, throwOnEndOfStream: false);
             if (read < 8)
             {
-                return false;
+                return FileCheck.Incomplete;
             }
 
             var type = header.Slice(4, 4);
-            if (position == 0 && !type.SequenceEqual("ftyp"u8) && !type.SequenceEqual("wide"u8) && !type.SequenceEqual("mdat"u8) && !type.SequenceEqual("moov"u8))
-            {
-                return false;
-            }
-
             hasIndex |= type.SequenceEqual("moov"u8) || type.SequenceEqual("meta"u8);
             hasData |= type.SequenceEqual("mdat"u8);
 
-            // Size 1 means that a 64-bit size follows. Size 0 means "until the end", which proves nothing, so it fails below.
+            // Size 1 means that a 64-bit size follows. Size 0 means "until the end", which proves nothing.
             long size = BinaryPrimitives.ReadUInt32BigEndian(header);
+            if (size == 0)
+            {
+                return FileCheck.Unknown;
+            }
+
             long smallest = 8;
             if (size == 1)
             {
                 if (read < 16)
                 {
-                    return false;
+                    return FileCheck.Incomplete;
                 }
 
                 size = BinaryPrimitives.ReadInt64BigEndian(header[8..]);
@@ -88,13 +111,13 @@ public static class MediaFileCheck
 
             if (size < smallest || size > stream.Length - position)
             {
-                return false;
+                return FileCheck.Incomplete;
             }
 
             position += size;
         }
 
-        return hasIndex && hasData;
+        return hasIndex && hasData ? FileCheck.Complete : FileCheck.Incomplete;
     }
 
     private static byte[] ReadEnd(FileStream stream, int count)

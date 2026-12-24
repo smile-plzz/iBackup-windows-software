@@ -14,6 +14,11 @@ public static partial class DeviceErrors
     /// <summary>Shown when a file arrives without content.</summary>
     public const string EmptyFile = "The iPhone sent an empty file. " + PossibleCauses;
 
+    /// <summary>Shown when a file arrives that is cut off or damaged, although its size does not say so.</summary>
+    public const string Damaged =
+        "The file arrived damaged or incomplete, so it was not kept. Keep the iPhone unlocked and connected, and try again. " +
+        "If this happens again, " + KeepOriginals + ".";
+
     /// <summary>Shown when the phone refuses to send a file.</summary>
     public const string NotSent = "The iPhone did not send this file. " + PossibleCauses;
 

@@ -79,7 +79,7 @@ public sealed class DuplicateFinderTests : IAsyncLifetime
         foreach (var record in new[] { kept, extra, shared })
         {
             var phoneFile = new ScannedFile(record.SourcePath, record.FileName, record.FileSize, record.CreationDate, null, record.MediaType);
-            (await _database.Repository.IsFileBackedUpAsync("phone", phoneFile)).Should().BeTrue("the next backup must not copy it again");
+            (await _database.IsSavedAsync("phone", phoneFile)).Should().BeTrue("the next backup must not copy it again");
         }
     }
 
