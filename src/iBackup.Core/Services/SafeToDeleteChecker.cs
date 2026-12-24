@@ -1,6 +1,5 @@
 namespace iBackup.Core.Services;
 
-using System.Text.RegularExpressions;
 using iBackup.Core.Interfaces;
 using iBackup.Core.Models;
 using Microsoft.Extensions.Logging;
@@ -57,7 +56,7 @@ public sealed record SafeToDeleteItem(ScannedFile File, NotSafeReason? Reason, B
 /// <summary>
 /// Compares a phone with its copies on the PC. It only reads: iBackup never deletes anything from a phone.
 /// </summary>
-public sealed partial class SafeToDeleteChecker(IManifestRepository repository, ILogger<SafeToDeleteChecker> logger)
+public sealed class SafeToDeleteChecker(IManifestRepository repository, ILogger<SafeToDeleteChecker> logger)
 {
     /// <summary>
     /// Checks the PC copy of every file on the phone, by reading it and comparing its fingerprint.
@@ -192,10 +191,7 @@ public sealed partial class SafeToDeleteChecker(IManifestRepository repository, 
     private static string GetPhotoKey(ScannedFile file)
     {
         int nameStart = file.SourcePath.LastIndexOfAny(['\\', '/']) + 1;
-        string stem = EditedRegex().Replace(Path.GetFileNameWithoutExtension(file.FileName), "$1$2");
+        string stem = EditFiles.GetOriginalStem(file.FileName);
         return (file.SourcePath[..nameStart] + stem).ToUpperInvariant();
     }
-
-    [GeneratedRegex(@"^(IMG_)[EO](\d+)$", RegexOptions.IgnoreCase)]
-    private static partial Regex EditedRegex();
 }

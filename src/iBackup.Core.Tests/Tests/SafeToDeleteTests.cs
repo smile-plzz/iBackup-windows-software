@@ -91,6 +91,15 @@ public sealed class SafeToDeleteTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task EditedVersionThatIsNotSaved_KeepsTheOriginalOnThePhone()
+    {
+        var picture = await _files.AddAsync("CFQV5322.JPG", "picture");
+        var edited = new ScannedFile("/DCIM/CFQVE5322.JPG", "CFQVE5322.JPG", 5, SavedFiles.Taken, null, MediaType.Photo);
+
+        (await CheckAsync(Listed(picture), edited))[0].Reason.Should().Be(NotSafeReason.PartNotSafe);
+    }
+
+    [Fact]
     public async Task EditFile_FollowsItsPhoto()
     {
         var photo = await _files.AddAsync("IMG_0001.HEIC", "picture");

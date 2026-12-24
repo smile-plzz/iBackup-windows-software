@@ -550,6 +550,9 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
             throw new IOException("The file arrived incomplete.");
         }
 
+        // The record, and the answer that the file is saved, must not come before the data is really on the drive.
+        output.Flush(flushToDisk: true);
+
         return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
     }
 

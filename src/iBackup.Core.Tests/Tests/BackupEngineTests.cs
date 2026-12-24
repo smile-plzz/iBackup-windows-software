@@ -1018,6 +1018,52 @@ public sealed class BackupEngineTests : IAsyncLifetime
         _phone.Transfers.Should().Be(0);
     }
 
+    [Fact]
+    public async Task DriveUnpluggedDuringAReplacement_IsNotTakenForRecycled()
+    {
+        _phone.Add("IMG_0001.JPG", [1, 1]);
+        await BackUpAsync();
+        _phone.Add("IMG_0001.JPG", [2, 2, 2]);
+        string away = Destination + "-unplugged";
+        _database.Bin.OnRecycle = _ =>
+        {
+            Directory.Move(Destination, away);
+            return false;
+        };
+
+        var session = await BackUpAsync();
+        Directory.Move(away, Destination);
+
+        session.Should().BeEquivalentTo(new { NewFiles = 1, ReplacedFiles = 0 });
+        await ShouldHaveBothAsync([1, 1], [2, 2, 2]);
+    }
+
+    [Theory]
+    [InlineData("IMG_0001.JPG", 3, 4, -1, false)] // Older than the saved one.
+    [InlineData("IMG_0001.JPG", 3, 4, 1, true)]
+    [InlineData("IMG_0001.JPG", 3, 4, null, true)]
+    [InlineData("IMG_0001.JPG", 3, 2, 0, false)] // Smaller: it may be the optimized version that iOS keeps for iCloud photos.
+    [InlineData("IMG_0001.JPG", 3, 2, null, false)]
+    [InlineData("IMG_0001.JPG", 3, 2, 1, true)]
+    [InlineData("ABCE1234.JPG", 3, 2, 0, false)] // The E belongs to the random name.
+    [InlineData("IMG_E0001.JPG", 3, 2, 0, true)] // iOS writes edited pictures again.
+    [InlineData("CFQVE5322.JPG", 3, 2, null, true)]
+    [InlineData("IMG_E0001.JPG", 3, 2, -1, false)]
+    public async Task OlderOrSmallerVersion_ReplacesOnlyWhenItIsReallyNewer(string name, int oldSize, int newSize, int? newerBy, bool isReplaced)
+    {
+        var date = new DateTime(2026, 10, 1, 12, 0, 0);
+        _phone.Add(name, new byte[oldSize], modified: date);
+        await BackUpAsync();
+        _phone.Add(name, new byte[newSize], modified: newerBy is { } hours ? date.AddHours(hours) : null);
+
+        var session = await BackUpAsync();
+        var again = await BackUpAsync();
+
+        session.Should().BeEquivalentTo(new { NewFiles = 1, ReplacedFiles = isReplaced ? 1 : 0 });
+        again.SkippedFiles.Should().Be(1);
+        SavedFiles().Should().HaveCount(isReplaced ? 1 : 2);
+    }
+
     /// <summary>Leaves a file and a record as version 0.3.0 did, which kept incomplete files.</summary>
     private async Task<string> RecordOldCopyAsync(string name, byte[] content, long listedSize)
     {
