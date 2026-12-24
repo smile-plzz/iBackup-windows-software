@@ -1212,6 +1212,41 @@ public sealed class BackupEngineTests : IAsyncLifetime
         (await _database.Repository.GetRecordsAsync(includeMissing: true)).Should().ContainSingle().Which.DeviceUdid.Should().Be("other-id");
     }
 
+    [Fact]
+    public async Task CopiesOnAMissingDrive_AreCounted_AndCopiedAgainOnlyOnRequest()
+    {
+        _phone.Add("IMG_0001.JPG");
+        _phone.Add("IMG_0002.JPG");
+        await BackUpAsync();
+        await MoveRecordsToMissingDriveAsync();
+        _phone.Add("IMG_0003.JPG");
+        var verifier = new BackupVerifier(_database.Repository, NullLogger<BackupVerifier>.Instance);
+
+        var session = await BackUpAsync();
+        var report = await verifier.VerifyAsync();
+        await verifier.MarkMissingAsync(report.Missing);
+        var untouched = await BackUpAsync();
+        await verifier.MarkMissingAsync(report.Unavailable);
+        var again = await BackUpAsync();
+
+        session.Should().BeEquivalentTo(new { NewFiles = 1, SkippedFiles = 2, UnreachableFiles = 2 });
+        (await LastSessionAsync(skip: 2)).UnreachableFiles.Should().Be(2);
+        report.Unavailable.Should().HaveCount(2);
+        untouched.Should().BeEquivalentTo(new { NewFiles = 0, UnreachableFiles = 2 });
+        again.Should().BeEquivalentTo(new { NewFiles = 2, SkippedFiles = 1, UnreachableFiles = 0 });
+        SavedFiles().Should().Equal("IMG_0001.JPG", "IMG_0002.JPG", "IMG_0003.JPG");
+    }
+
+    [Fact]
+    public async Task DeletedCopy_IsNotCountedAsBeingOnThePc()
+    {
+        _phone.Add("IMG_0001.JPG");
+        await BackUpAsync();
+        File.Delete(Path.Combine(MonthFolder, "IMG_0001.JPG"));
+
+        (await BackUpAsync()).Should().BeEquivalentTo(new { NewFiles = 0, SkippedFiles = 1, UnreachableFiles = 1 });
+    }
+
     /// <summary>Removes the backup folder, and makes all records point to a drive that is not connected.</summary>
     private Task MoveRecordsToMissingDriveAsync()
     {

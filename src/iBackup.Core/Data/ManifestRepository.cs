@@ -19,7 +19,7 @@ public sealed class ManifestRepository : IManifestRepository
 
     private const string SessionColumns =
         "id, device_udid, device_name, started_at, completed_at, total_files, new_files, skipped_files, " +
-        "failed_files, total_bytes, status, error_message, replaced_files, identical_files";
+        "failed_files, total_bytes, status, error_message, replaced_files, identical_files, unreachable_files";
 
     /// <summary>Matches every version of one photo: a device keeps the path, name, and capture date when it is edited.</summary>
     private const string SameSource =
@@ -298,7 +298,8 @@ public sealed class ManifestRepository : IManifestRepository
             UPDATE backup_sessions SET
                 status = @status, completed_at = @completed_at, total_files = @total_files, new_files = @new_files,
                 skipped_files = @skipped_files, failed_files = @failed_files, total_bytes = @total_bytes,
-                error_message = @error_message, replaced_files = @replaced_files, identical_files = @identical_files
+                error_message = @error_message, replaced_files = @replaced_files, identical_files = @identical_files,
+                unreachable_files = @unreachable_files
             WHERE id = @id;
             """,
             ("@id", session.Id),
@@ -311,7 +312,8 @@ public sealed class ManifestRepository : IManifestRepository
             ("@total_bytes", session.TotalBytes),
             ("@error_message", session.ErrorMessage),
             ("@replaced_files", session.ReplacedFiles),
-            ("@identical_files", session.IdenticalFiles));
+            ("@identical_files", session.IdenticalFiles),
+            ("@unreachable_files", session.UnreachableFiles));
     }
 
     /// <inheritdoc/>
@@ -611,7 +613,8 @@ public sealed class ManifestRepository : IManifestRepository
         Status = ParseEnum(reader.GetString(10), BackupStatus.InProgress),
         ErrorMessage = reader.IsDBNull(11) ? null : reader.GetString(11),
         ReplacedFiles = reader.GetInt32(12),
-        IdenticalFiles = reader.GetInt32(13)
+        IdenticalFiles = reader.GetInt32(13),
+        UnreachableFiles = reader.GetInt32(14)
     };
 
     private static string Format(DateTime value) => value.ToString(Iso8601Format, CultureInfo.InvariantCulture);

@@ -63,7 +63,7 @@ public sealed partial class VerifyDialog : ContentDialog
         int problems = report.Missing.Count + report.Changed.Count + report.Unreadable.Count;
         StatusText.Text = report.Total == 0
             ? "There are no backed up files to check yet."
-            : problems > 0 ? $"Needs attention: {Format.Files(problems)}" : report.Unavailable == 0 ? "All files are in place" : "No problems found in the files that could be checked";
+            : problems > 0 ? $"Needs attention: {Format.Files(problems)}" : report.Unavailable.Count == 0 ? "All files are in place" : "No problems found in the files that could be checked";
 
         var lines = new List<string>();
         AddLine(lines, "Match the fingerprint recorded after copying", report.Verified);
@@ -71,7 +71,7 @@ public sealed partial class VerifyDialog : ContentDialog
         AddLine(lines, "Missing, perhaps moved or deleted", report.Missing.Count);
         AddLine(lines, "Changed since the backup, for example by editing", report.Changed.Count);
         AddLine(lines, "Could not be read", report.Unreadable.Count);
-        AddLine(lines, $"Not checked, because a drive is not connected ({string.Join(", ", report.UnavailableDrives)})", report.Unavailable);
+        AddLine(lines, $"Not checked, because a drive is not connected ({string.Join(", ", report.UnavailableDrives)})", report.Unavailable.Count);
         DetailText.Text = string.Join("\n", lines);
         DetailText.Visibility = lines.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
@@ -82,6 +82,13 @@ public sealed partial class VerifyDialog : ContentDialog
                 .Concat(report.Unreadable.Select(file => $"Unreadable: {file.DestPath}"))
                 .ToList();
             ProblemList.Visibility = Visibility.Visible;
+        }
+
+        if (report.Unavailable.Count > 0)
+        {
+            UnavailableText.Text = $"{string.Join(", ", report.UnavailableDrives)} may only be unplugged. If so, connect it and check again. " +
+                "If the drive is lost, its files can be copied from the phone again.";
+            UnavailablePanel.Visibility = Visibility.Visible;
         }
 
         if (report.Missing.Count > 0)
@@ -99,12 +106,28 @@ public sealed partial class VerifyDialog : ContentDialog
         }
     }
 
+    private async void OnCopyUnavailable(object sender, RoutedEventArgs e)
+    {
+        UnavailableButton.IsEnabled = false;
+        try
+        {
+            await _verifier.MarkMissingAsync(_report!.Unavailable);
+            UnavailableText.Text = $"The next backup copies {Format.Files(_report.Unavailable.Count)} again, if they are still on the phone.";
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Error(ex, "Files on a missing drive could not be marked.");
+            UnavailableText.Text = $"The list could not be updated. {ex.Message}";
+            UnavailableButton.IsEnabled = true;
+        }
+    }
+
     private async void OnCopyAgain(ContentDialog sender, ContentDialogButtonClickEventArgs args)
     {
         var deferral = args.GetDeferral();
         try
         {
-            await _verifier.MarkMissingAsync(_report!);
+            await _verifier.MarkMissingAsync(_report!.Missing);
         }
         catch (Exception ex)
         {

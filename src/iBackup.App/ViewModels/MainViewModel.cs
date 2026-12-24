@@ -382,11 +382,22 @@ public sealed partial class MainViewModel : ObservableObject
 
     private void Announce(BackupSession session, string deviceName)
     {
+        // These were saved before, so they are not copied again, but nothing shows that they still exist.
+        string unreachable = session.UnreachableFiles == 0
+            ? string.Empty
+            : $" {Format.Count(session.UnreachableFiles, "file was backed up before, but its copy", "files were backed up before, but their copies")} cannot be " +
+              "reached now. If they are on another drive, connect it. Otherwise, use Library > Manage > Verify backup.";
         if (session.FailedFiles > 0)
         {
-            string text = $"{Format.Files(session.FailedFiles)} could not be copied. {Format.Files(session.NewFiles)} copied.";
+            string text = $"{Format.Files(session.FailedFiles)} could not be copied. {Format.Files(session.NewFiles)} copied.{unreachable}";
             ShowMessage("Some files were not copied", text, InfoBarSeverity.Warning, session.Id);
             _notifier.Problem("Some files were not copied", text);
+        }
+        else if (session.NewFiles == 0 && unreachable.Length > 0)
+        {
+            string text = $"Nothing new was copied.{unreachable}";
+            ShowMessage("Some copies cannot be reached", text, InfoBarSeverity.Warning);
+            _notifier.Completed("Some copies cannot be reached", text);
         }
         else if (session.NewFiles == 0)
         {
@@ -395,13 +406,13 @@ public sealed partial class MainViewModel : ObservableObject
         }
         else
         {
-            string text = $"{Format.Files(session.NewFiles)} copied ({Format.Size(session.TotalBytes)}). {session.SkippedFiles:N0} already on your PC.";
+            string text = $"{Format.Files(session.NewFiles)} copied ({Format.Size(session.TotalBytes)}). {session.SkippedFiles - session.UnreachableFiles:N0} already on your PC.{unreachable}";
             if (session.ReplacedFiles > 0)
             {
                 text += $" {Format.Count(session.ReplacedFiles, "older version is", "older versions are")} in the Recycle Bin.";
             }
 
-            ShowMessage("Backup complete", text, InfoBarSeverity.Success, session.Id);
+            ShowMessage("Backup complete", text, unreachable.Length > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success, session.Id);
             _notifier.Completed("Backup complete", text);
         }
     }

@@ -24,14 +24,14 @@ public sealed class VerificationReport
     /// <summary>Gets records whose file exists but could not be read.</summary>
     public List<BackupFileRecord> Unreadable { get; } = [];
 
-    /// <summary>Gets the number of files on drives that are not connected.</summary>
-    public int Unavailable { get; internal set; }
+    /// <summary>Gets records whose file is on a drive that is not connected.</summary>
+    public List<BackupFileRecord> Unavailable { get; } = [];
 
     /// <summary>Gets the drives that are not connected.</summary>
     public SortedSet<string> UnavailableDrives { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>Gets the number of files checked.</summary>
-    public int Total => Verified + SizeOnly + Missing.Count + Changed.Count + Unreadable.Count + Unavailable;
+    public int Total => Verified + SizeOnly + Missing.Count + Changed.Count + Unreadable.Count + Unavailable.Count;
 }
 
 /// <summary>
@@ -73,17 +73,18 @@ public sealed class BackupVerifier(IManifestRepository repository, ILogger<Backu
 
         logger.LogInformation(
             "Verified the backup: {Ok} match, {SizeOnly} size only, {Missing} missing, {Changed} changed, {Unreadable} unreadable, {Unavailable} unavailable.",
-            report.Verified, report.SizeOnly, report.Missing.Count, report.Changed.Count, report.Unreadable.Count, report.Unavailable);
+            report.Verified, report.SizeOnly, report.Missing.Count, report.Changed.Count, report.Unreadable.Count, report.Unavailable.Count);
         return report;
     }
 
     /// <summary>
-    /// Marks missing files, so the next backup copies them again if they are still on the device.
+    /// Marks files as missing, so the next backup copies them again if they are still on the device. Files that are there
+    /// again are left alone.
     /// </summary>
-    public async Task MarkMissingAsync(VerificationReport report)
+    public async Task MarkMissingAsync(IReadOnlyCollection<BackupFileRecord> records)
     {
-        ArgumentNullException.ThrowIfNull(report);
-        foreach (var record in report.Missing.Where(record => !File.Exists(record.DestPath)))
+        ArgumentNullException.ThrowIfNull(records);
+        foreach (var record in records.Where(record => !File.Exists(record.DestPath)))
         {
             await repository.MarkMissingAsync(record.DestPath);
         }
@@ -100,7 +101,7 @@ public sealed class BackupVerifier(IManifestRepository repository, ILogger<Backu
         // An unplugged drive says nothing about the files on it.
         if (!available)
         {
-            report.Unavailable++;
+            report.Unavailable.Add(record);
             report.UnavailableDrives.Add(root);
             return;
         }

@@ -167,8 +167,8 @@ public sealed class BackupEngine : IBackupEngine
             session.CompletedAt = DateTime.UtcNow;
             await _manifestRepository.CompleteSessionAsync(session);
             _logger.LogInformation(
-                "Backup session {SessionId} ended as {Status}: {New} new ({Replaced} replaced), {Skipped} skipped ({Identical} identical), {Failed} failed.",
-                session.Id, session.Status, session.NewFiles, session.ReplacedFiles, session.SkippedFiles, session.IdenticalFiles, session.FailedFiles);
+                "Backup session {SessionId} ended as {Status}: {New} new ({Replaced} replaced), {Skipped} skipped ({Identical} identical, {Unreachable} out of reach), {Failed} failed.",
+                session.Id, session.Status, session.NewFiles, session.ReplacedFiles, session.SkippedFiles, session.IdenticalFiles, session.UnreachableFiles, session.FailedFiles);
         }
         catch (Exception ex)
         {
@@ -328,13 +328,17 @@ public sealed class BackupEngine : IBackupEngine
         foreach (var item in items)
         {
             token.ThrowIfCancellationRequested();
-            if (await savedCheck.CheckAsync(device.Udid, item.File) != SavedState.NotSaved)
-            {
-                session.SkippedFiles++;
-            }
-            else
+            var state = await savedCheck.CheckAsync(device.Udid, item.File);
+            if (state == SavedState.NotSaved)
             {
                 pending.Add(item);
+                continue;
+            }
+
+            session.SkippedFiles++;
+            if (state == SavedState.Unreachable)
+            {
+                session.UnreachableFiles++;
             }
         }
 

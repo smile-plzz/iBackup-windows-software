@@ -251,7 +251,7 @@ public sealed class StorageTests : IDisposable
 
         File.Delete(file.DestPath);
         var report = await verifier.VerifyAsync();
-        await verifier.MarkMissingAsync(report);
+        await verifier.MarkMissingAsync(report.Missing);
 
         report.Missing.Should().ContainSingle();
         (await Repository.GetLibrarySummaryAsync(new LibraryQuery())).Files.Should().Be(0, "no record of the missing file may keep it from being copied again");
@@ -305,7 +305,7 @@ public sealed class StorageTests : IDisposable
         var verifier = new BackupVerifier(Repository, NullLogger<BackupVerifier>.Instance);
 
         var report = await verifier.VerifyAsync();
-        await verifier.MarkMissingAsync(report);
+        await verifier.MarkMissingAsync(report.Missing);
 
         report.Verified.Should().Be(1);
         report.SizeOnly.Should().Be(1);

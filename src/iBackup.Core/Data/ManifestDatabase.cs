@@ -155,6 +155,7 @@ public static class ManifestDatabase
         AddColumn(connection, transaction, "backup_sessions", "error_message", "TEXT");
         AddColumn(connection, transaction, "backup_sessions", "replaced_files", "INTEGER NOT NULL DEFAULT 0");
         AddColumn(connection, transaction, "backup_sessions", "identical_files", "INTEGER NOT NULL DEFAULT 0");
+        AddColumn(connection, transaction, "backup_sessions", "unreachable_files", "INTEGER NOT NULL DEFAULT 0");
         Execute(connection, transaction, CreateIndexesSql);
 
         // Version 3 already converted the old settings. Doing it again would bring back devices reset since then.
