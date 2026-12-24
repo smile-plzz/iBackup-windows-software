@@ -205,11 +205,8 @@ public static class ManifestDatabase
             return;
         }
 
-        string copyPath = $"{source}.before-v{SchemaVersion}-from-v{version}.bak";
-        if (File.Exists(copyPath))
-        {
-            return;
-        }
+        // A copy from an upgrade that failed can be old by now. Keep it, because it may still be needed, and write a new one.
+        string copyPath = BackupStore.NumberedNames($"{source}.before-v{SchemaVersion}-from-v{version}.bak").First(path => !File.Exists(path));
 
         // Write to a temporary name first, so an interrupted copy is never mistaken for a complete one.
         string temporaryPath = $"{copyPath}.{Guid.NewGuid():N}.tmp";

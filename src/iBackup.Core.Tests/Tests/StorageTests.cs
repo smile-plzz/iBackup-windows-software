@@ -213,6 +213,28 @@ public sealed class StorageTests : IDisposable
     }
 
     [Fact]
+    public async Task Upgrade_SavesAFreshCopy_WhenAnEarlierOneIsThere()
+    {
+        CreateLegacyDatabase();
+        await CreateStoreAsync();
+        string copy = Directory.GetFiles(_database.Folder, "*.bak").Single();
+        SqliteConnection.ClearAllPools();
+        Directory.GetFiles(_database.Folder, "manifest.db*").Where(path => path != copy).ToList().ForEach(File.Delete);
+        await File.WriteAllTextAsync(copy, "from an earlier try");
+        CreateLegacyDatabase();
+
+        await CreateStoreAsync();
+
+        (await File.ReadAllTextAsync(copy)).Should().Be("from an earlier try");
+        string fresh = Directory.GetFiles(_database.Folder, "*.bak").Should().HaveCount(2).And.Subject.Single(path => path != copy);
+        await using var connection = new SqliteConnection($"Data Source={fresh};Pooling=False");
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(1) FROM backed_up_files;";
+        (await command.ExecuteScalarAsync()).Should().Be(1L);
+    }
+
+    [Fact]
     public async Task SeveralRecordsOfOneFile_AreShownAndCountedOnce()
     {
         await Repository.InitializeAsync();
