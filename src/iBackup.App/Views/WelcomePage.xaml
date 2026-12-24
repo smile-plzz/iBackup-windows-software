@@ -16,6 +16,7 @@
                 <StackPanel Spacing="8">
                     <TextBlock Text="1. Connect your phone" Style="{StaticResource SectionTitleStyle}" />
                     <TextBlock Text="Use a USB cable, unlock the phone, and tap Trust when it asks. You can also do this later." Style="{StaticResource SupportingTextStyle}" />
+                    <TextBlock Text="Tip: on the phone, open Settings &gt; Apps &gt; Photos and set Transfer to Mac or PC to Keep Originals, so files are not converted while copying. On older iOS, look in Settings &gt; Photos." Style="{StaticResource SupportingTextStyle}" />
                     <TextBlock Text="{x:Bind h:Format.Connection(Main.Device), Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}" AutomationProperties.LiveSetting="Polite" />
                 </StackPanel>
             </Border>
