@@ -51,6 +51,11 @@ public static class MediaTypeHelper
     }
 
     /// <summary>
+    /// Checks whether the extension is that of a video, including the clip of a Live Photo.
+    /// </summary>
+    public static bool IsVideoFile(string fileName) => VideoExtensions.Contains(Path.GetExtension(fileName));
+
+    /// <summary>
     /// Determines the <see cref="MediaType"/> based on file name and extension.
     /// </summary>
     /// <param name="fileName">The file name or relative path.</param>
@@ -64,6 +69,11 @@ public static class MediaTypeHelper
 
         string ext = Path.GetExtension(fileName);
         string nameWithoutExt = Path.GetFileNameWithoutExtension(fileName);
+
+        if (EditFiles.IsEditFile(fileName))
+        {
+            return MediaType.EditFile;
+        }
 
         // Check Raw
         if (RawExtensions.Contains(ext))

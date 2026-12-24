@@ -144,6 +144,20 @@ public sealed class ManifestRepository : IManifestRepository
     }
 
     /// <inheritdoc/>
+    public Task<List<BackupFileRecord>> FindByStemAsync(string deviceUdid, string sourceStem) => QueryAsync(
+        $"""
+        SELECT {FileColumns} FROM backed_up_files
+        WHERE device_udid = @device_udid AND source_path > @first AND source_path < @end
+          AND media_type != 'EditFile' AND LOWER(status) = 'complete'
+        ORDER BY id DESC;
+        """,
+        ParseFile,
+        ("@device_udid", deviceUdid),
+        ("@first", sourceStem + "."),
+        // A slash sorts right after a dot, so the range covers every extension and can use the index.
+        ("@end", sourceStem + "/"));
+
+    /// <inheritdoc/>
     public Task<List<BackupFileRecord>> GetFilesAsync(LibraryQuery query, int offset, int limit)
     {
         var (where, parameters) = BuildFilter(query);
@@ -403,6 +417,10 @@ public sealed class ManifestRepository : IManifestRepository
             var names = query.MediaTypes.Select((type, index) => (Name: $"@type{index}", Value: (object?)type.ToString())).ToList();
             where.Append($" AND media_type IN ({string.Join(", ", names.Select(name => name.Name))})");
             parameters.AddRange(names);
+        }
+        else if (!query.IncludeEditFiles)
+        {
+            where.Append(" AND media_type != 'EditFile'");
         }
 
         // Dates are stored as ISO 8601 text, which sorts the same way as the dates themselves.

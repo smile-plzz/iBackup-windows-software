@@ -52,6 +52,7 @@ public static class Format
         MediaType.Raw => "RAW",
         MediaType.SlowMo => "Slow motion",
         MediaType.TimeLapse => "Time-lapse",
+        MediaType.EditFile => "Edits",
         _ => type.ToString()
     };
 }

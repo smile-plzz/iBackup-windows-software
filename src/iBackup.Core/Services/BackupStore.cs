@@ -107,7 +107,9 @@ public sealed class BackupStore(IManifestRepository repository, IRecycleBin recy
         var candidates = new List<string>();
         foreach (var match in await repository.FindBySizeAsync(record.FileSize))
         {
-            if (match.Sha256Hash == null || record.Sha256Hash == null || match.Sha256Hash == record.Sha256Hash)
+            // An edit file is useful only beside its own photo, so the same edits under another name do not count.
+            bool isElsewhere = record.MediaType == MediaType.EditFile && !IsNumberedNameOf(match.DestPath, destination);
+            if (!isElsewhere && (match.Sha256Hash == null || record.Sha256Hash == null || match.Sha256Hash == record.Sha256Hash))
             {
                 candidates.Add(match.DestPath);
             }

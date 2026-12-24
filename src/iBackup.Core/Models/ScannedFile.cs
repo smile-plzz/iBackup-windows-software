@@ -18,6 +18,11 @@ public record ScannedFile(
     MediaType MediaType)
 {
     /// <summary>
+    /// Gets the edit files that belong to this photo or video. They are copied with it, and are never listed on their own.
+    /// </summary>
+    public IReadOnlyList<ScannedFile> EditFiles { get; init; } = [];
+
+    /// <summary>
     /// Gets a value indicating whether the device reported a usable capture date.
     /// </summary>
     public bool HasKnownDate => IsKnownDate(CreationDate);
