@@ -1,6 +1,7 @@
 namespace iBackup.Core.Interfaces;
 
 using iBackup.Core.Models;
+using iBackup.Core.Services;
 
 /// <summary>
 /// Settings for one run of the Wi-Fi backup page.
@@ -45,7 +46,7 @@ public enum WirelessOutcome
 public sealed record WirelessResult(string FileName, WirelessOutcome Outcome, string? Path = null, string? Error = null);
 
 /// <summary>
-/// Serves a page on the local network that lets a phone send photos and videos to this PC.
+/// Serves pages on the local network that let a phone send photos and videos to this PC, and get files from it.
 /// </summary>
 public interface ILocalWirelessServer : IAsyncDisposable
 {
@@ -76,6 +77,15 @@ public interface ILocalWirelessServer : IAsyncDisposable
     /// <summary>Gets the address in the QR code, which pairs without the PIN.</summary>
     string PairingUrl { get; }
 
+    /// <summary>Gets the files that a paired phone may fetch. The queue stays when the server stops.</summary>
+    OutgoingFiles Outgoing { get; }
+
+    /// <summary>Gets the address to type on the phone to get files from this PC.</summary>
+    string ReceiveUrl { get; }
+
+    /// <summary>Gets the HTTPS address, or an empty text while one-tap saving is off.</summary>
+    string OneTapUrl { get; }
+
     /// <summary>Starts the page.</summary>
     /// <exception cref="IOException">The port is in use or cannot be opened.</exception>
     Task StartAsync(WirelessOptions options, CancellationToken ct = default);
@@ -83,6 +93,16 @@ public interface ILocalWirelessServer : IAsyncDisposable
     /// <summary>Stops the page.</summary>
     Task StopAsync();
 
+    /// <summary>Also serves the pages over HTTPS, so the phone can save many files at once. Does nothing while the server is stopped.</summary>
+    /// <param name="port">A second port.</param>
+    /// <param name="certificateFolder">Where to keep the self-signed certificate.</param>
+    /// <exception cref="IOException">The port or the certificate cannot be used. The plain pages keep working.</exception>
+    Task StartOneTapAsync(int port, string certificateFolder);
+
+    /// <summary>Stops the HTTPS pages only.</summary>
+    Task StopOneTapAsync();
+
     /// <summary>Creates a PNG of the pairing QR code.</summary>
-    byte[] CreateQrCode();
+    /// <param name="forReceiving">Whether the code opens the page for getting files from this PC.</param>
+    byte[] CreateQrCode(bool forReceiving = false);
 }

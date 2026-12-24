@@ -5,10 +5,10 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 using iBackup.App.Helpers;
 using iBackup.Core.Interfaces;
+using iBackup.Core.Services;
 using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Windows.ApplicationModel.DataTransfer;
-using Windows.Storage.Streams;
 
 /// <summary>
 /// One line of Wi-Fi activity.
@@ -38,6 +38,9 @@ public sealed partial class WirelessViewModel : ObservableObject
 
     [ObservableProperty]
     private string _error = string.Empty;
+
+    [ObservableProperty]
+    private string _oneTapError = string.Empty;
 
     [ObservableProperty]
     private string _pairedDevice = string.Empty;
@@ -90,6 +93,19 @@ public sealed partial class WirelessViewModel : ObservableObject
     public string DestinationNote =>
         $"Files are saved in {_settings.Preferences.DestinationPath}. They travel unencrypted inside your own network, so avoid public Wi-Fi.";
 
+    /// <summary>Gets or sets a value indicating whether the phone may save many files at once. Applies right away.</summary>
+    public bool OneTap
+    {
+        get => _settings.Preferences.WirelessOneTap;
+        set
+        {
+            if (value != OneTap)
+            {
+                _ = SetOneTapAsync(value);
+            }
+        }
+    }
+
     /// <summary>
     /// Starts listening with the saved settings.
     /// </summary>
@@ -103,6 +119,7 @@ public sealed partial class WirelessViewModel : ObservableObject
             bool loopbackOnly = Environment.GetEnvironmentVariable("IBACKUP_LOOPBACK_ONLY") == "1";
             var options = new WirelessOptions(preferences.DestinationPath, preferences.Rules.Clone(), preferences.WirelessPort, preferences.WirelessPin, loopbackOnly);
             await Task.Run(() => _server.StartAsync(options));
+            await ApplyOneTapAsync();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
         {
@@ -126,6 +143,35 @@ public sealed partial class WirelessViewModel : ObservableObject
         IsChanging = true;
         await Task.Run(_server.StopAsync);
         IsChanging = false;
+    }
+
+    private async Task SetOneTapAsync(bool value)
+    {
+        await _settings.UpdateAsync(preferences => preferences.WirelessOneTap = value);
+        await ApplyOneTapAsync();
+        OnPropertyChanged(nameof(OneTap));
+    }
+
+    private async Task ApplyOneTapAsync()
+    {
+        OneTapError = string.Empty;
+        if (!OneTap)
+        {
+            await Task.Run(_server.StopOneTapAsync);
+            return;
+        }
+
+        // The next port up. There is no setting for it, because the phone finds it through the plain page.
+        int port = _settings.Preferences.WirelessPort;
+        port = port < 65535 ? port + 1 : port - 1;
+        try
+        {
+            await Task.Run(() => _server.StartOneTapAsync(port, AppPaths.DataDirectory));
+        }
+        catch (IOException ex)
+        {
+            OneTapError = ex.Message;
+        }
     }
 
     private bool CanToggle => !IsChanging;
@@ -152,12 +198,7 @@ public sealed partial class WirelessViewModel : ObservableObject
             return;
         }
 
-        using var stream = new InMemoryRandomAccessStream();
-        await stream.WriteAsync(System.Runtime.InteropServices.WindowsRuntime.WindowsRuntimeBufferExtensions.AsBuffer(_server.CreateQrCode()));
-        stream.Seek(0);
-        var image = new BitmapImage();
-        await image.SetSourceAsync(stream);
-        QrCode = image;
+        QrCode = await Picture.FromBytesAsync(_server.CreateQrCode());
     }
 
     private void AddActivity(WirelessResult result)
