@@ -1,5 +1,6 @@
 namespace iBackup.Core.Services;
 
+using System.Globalization;
 using iBackup.Core.Interfaces;
 using iBackup.Core.Models;
 using Microsoft.Extensions.Logging;
@@ -131,7 +132,7 @@ public sealed class BackupStore(IManifestRepository repository, IRecycleBin recy
             }
         }
 
-        candidates.AddRange(NumberedNames(destination).TakeWhile(File.Exists));
+        candidates.AddRange(FindNumberedFiles(destination));
         foreach (string path in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             try
@@ -340,6 +341,20 @@ public sealed class BackupStore(IManifestRepository repository, IRecycleBin recy
         }
     }
 
+    /// <summary>
+    /// Finds the files that have the wanted name or a numbered one. Numbers can be missing, because files can be deleted.
+    /// </summary>
+    internal static List<string> FindNumberedFiles(string destination)
+    {
+        string? folder = Path.GetDirectoryName(destination);
+        return Directory.Exists(folder)
+            ? Directory.EnumerateFiles(folder, $"{Path.GetFileNameWithoutExtension(destination)}*{Path.GetExtension(destination)}")
+                .Where(path => IsNumberedNameOf(path, destination))
+                .OrderBy(path => path.Length).ThenBy(path => path, StringComparer.OrdinalIgnoreCase)
+                .ToList()
+            : [];
+    }
+
     private static bool IsNumberedNameOf(string path, string destination)
     {
         string stem = Path.ChangeExtension(destination, null);
@@ -347,6 +362,6 @@ public sealed class BackupStore(IManifestRepository repository, IRecycleBin recy
         return Path.GetExtension(path).Equals(Path.GetExtension(destination), StringComparison.OrdinalIgnoreCase)
             && pathStem.StartsWith(stem, StringComparison.OrdinalIgnoreCase)
             && (pathStem.Length == stem.Length
-                || (pathStem[stem.Length] == '-' && int.TryParse(pathStem.AsSpan(stem.Length + 1), out _)));
+                || (pathStem[stem.Length] == '-' && int.TryParse(pathStem.AsSpan(stem.Length + 1), NumberStyles.None, CultureInfo.InvariantCulture, out _)));
     }
 }

@@ -41,7 +41,9 @@ public record ScannedFile(
     /// <summary>
     /// Gets what tells this file apart from the others in one scan. A device can list the same photo in two folders.
     /// </summary>
-    internal object Identity => HasKnownDate ? (FileName, FileSize, CreationDate) : SourcePath;
+    internal object Identity => HasKnownDate
+        ? (FileName, FileSize, CreationDate, MediaType == MediaType.EditFile ? ModificationDate : null)
+        : SourcePath;
 
     /// <summary>
     /// Returns whether a date is a real capture date. Dates up to 1980 are what devices report instead of "unknown".

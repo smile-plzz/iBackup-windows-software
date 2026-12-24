@@ -113,6 +113,22 @@ public sealed class SafeToDeleteTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task EditFileThatChangedOnThePhone_IsNotSafe_EvenWithTheSameSize()
+    {
+        var photo = await _files.AddAsync("IMG_0001.HEIC", "picture");
+        var edits = await _files.AddAsync("IMG_0001.AAE", "edits");
+        edits.ModificationDate = SavedFiles.Taken;
+        await _database.Repository.RecordBackupAsync(edits);
+
+        async Task<bool> IsSafeAsync(DateTime? modified) =>
+            (await CheckAsync(Listed(photo) with { EditFiles = [Listed(edits) with { ModificationDate = modified }] })).Single().IsSafe;
+
+        (await IsSafeAsync(SavedFiles.Taken)).Should().BeTrue();
+        (await IsSafeAsync(null)).Should().BeTrue("a date that is not known proves nothing");
+        (await IsSafeAsync(SavedFiles.Taken.AddMinutes(1))).Should().BeFalse();
+    }
+
+    [Fact]
     public async Task OneGoodCopyIsEnough_WhenAnotherRecordIsBroken()
     {
         var gone = await _files.AddAsync("IMG_0001.JPG", "one");

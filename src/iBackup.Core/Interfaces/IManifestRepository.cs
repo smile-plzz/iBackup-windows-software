@@ -12,12 +12,14 @@ public interface IManifestRepository
 
     /// <summary>
     /// Finds the complete records of a device file, whether or not their PC files still exist. The same name, capture date,
-    /// and size count on any device id. A file without a known date is recognized only by its path on the same device.
+    /// and size count on any device id. A file without a known date is recognized only by its path on the same device, and by
+    /// its size when the device reports one. An edit file must also have the same modification date when both are known.
     /// </summary>
     Task<List<BackupFileRecord>> FindCopiesAsync(string deviceUdid, ScannedFile file);
 
     /// <summary>
-    /// Adds the record for one file, or updates the one with the same device, path, capture date, and listed size.
+    /// Adds the record for one file, or updates the one with the same device, path, capture date, and listed size. Records of
+    /// missing copies of the same photo are removed.
     /// </summary>
     Task RecordBackupAsync(BackupFileRecord record);
 
@@ -39,7 +41,7 @@ public interface IManifestRepository
     /// <param name="ct">Cancels the change, and undoes it.</param>
     Task MoveRecordsAsync(IReadOnlyCollection<RecordMove> moves, bool filesMoved, CancellationToken ct = default);
 
-    /// <summary>Removes records that are not complete, so their files are copied again.</summary>
+    /// <summary>Removes records of unfinished copies. Records marked as missing stay, because the file can be found again.</summary>
     Task CleanupPartialRecordsAsync(string deviceUdid);
 
     /// <summary>Finds complete records with the same name and size on any device.</summary>

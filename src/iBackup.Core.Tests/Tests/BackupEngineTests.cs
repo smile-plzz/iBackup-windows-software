@@ -382,8 +382,26 @@ public sealed class BackupEngineTests : IAsyncLifetime
 
         var session = await BackUpAsync();
 
-        session.Should().BeEquivalentTo(new { TotalFiles = 2, NewFiles = 1, FailedFiles = 1 });
+        session.Should().BeEquivalentTo(
+            new { Status = BackupStatus.Complete, TotalFiles = 2, NewFiles = 1, SkippedFiles = 1, IdenticalFiles = 1, FailedFiles = 0 });
+        (await _database.Repository.GetFailuresAsync(session.Id)).Should().BeEmpty();
+        _phone.Transfers.Should().Be(2, "nothing is left to try again");
         SavedFiles().Should().Equal("IPTK3421.MP4");
+    }
+
+    [Fact]
+    public async Task SameFileInTwoPhoneFolders_CountsAsSaved_WhenOnlyTheSecondTryWorks()
+    {
+        byte[] content = Guid.NewGuid().ToByteArray();
+        var first = _phone.Add("IPTK3421.MP4", content, folder: "202612_c");
+        var second = _phone.Add("IPTK3421.MP4", content, folder: "202612_b");
+        _phone.Errors[first.SourcePath] = _phone.Errors[second.SourcePath] = "Read error";
+        _phone.OnReconnect = _phone.Errors.Clear;
+
+        var session = await BackUpAsync();
+
+        session.Should().BeEquivalentTo(new { Status = BackupStatus.Complete, NewFiles = 1, SkippedFiles = 1, FailedFiles = 0 });
+        _phone.Transfers.Should().Be(3);
     }
 
     [Theory]
@@ -1062,6 +1080,144 @@ public sealed class BackupEngineTests : IAsyncLifetime
         session.Should().BeEquivalentTo(new { NewFiles = 1, ReplacedFiles = isReplaced ? 1 : 0 });
         again.SkippedFiles.Should().Be(1);
         SavedFiles().Should().HaveCount(isReplaced ? 1 : 2);
+    }
+
+    [Fact]
+    public async Task FileWithoutDate_IsCopied_WhenItsSizeDiffersFromTheOneOnRecord()
+    {
+        _phone.Add("IMG_0001.JPG", [1, 1]);
+        _phone.Add("IMG_0002.JPG", [1, 2], created: DateTime.UnixEpoch);
+        await BackUpAsync();
+        _phone.Add("IMG_0001.JPG", [3, 3, 3], created: DateTime.UnixEpoch);
+        _phone.Add("IMG_0002.JPG", [4, 4, 4], created: DateTime.UnixEpoch);
+
+        (await BackUpAsync()).Should().BeEquivalentTo(new { NewFiles = 2, ReplacedFiles = 0, SkippedFiles = 0 });
+        (await BackUpAsync()).SkippedFiles.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task ChangedEditFile_WithTheSameSize_ReplacesTheOldOne()
+    {
+        byte[] photo = Guid.NewGuid().ToByteArray();
+        var date = new DateTime(2026, 10, 1, 12, 0, 0);
+        _phone.Add("IMG_0001.JPG", photo, edits: [("IMG_0001.AAE", [1, 1])], modified: date);
+        await BackUpAsync();
+        _phone.Add("IMG_0001.JPG", photo, edits: [("IMG_0001.AAE", [2, 2])], modified: date.AddDays(1));
+
+        var session = await BackUpAsync();
+        var again = await BackUpAsync();
+
+        session.Should().BeEquivalentTo(new { NewFiles = 1, ReplacedFiles = 1, SkippedFiles = 1 });
+        again.SkippedFiles.Should().Be(2);
+        SavedFiles().Should().Equal("IMG_0001.AAE", "IMG_0001.JPG");
+        (await File.ReadAllBytesAsync(Path.Combine(MonthFolder, "IMG_0001.AAE"))).Should().Equal(2, 2);
+    }
+
+    [Fact]
+    public async Task EditFile_GoesToTheCurrentFolder_WhenTheDriveOfItsPhotoIsGone()
+    {
+        byte[] photo = Guid.NewGuid().ToByteArray();
+        _phone.Add("IMG_0001.JPG", photo);
+        await BackUpAsync();
+        await MoveRecordsToMissingDriveAsync();
+        _phone.Add("IMG_0001.JPG", photo, edits: [("IMG_0001.AAE", [1])]);
+
+        var session = await BackUpAsync();
+
+        session.Should().BeEquivalentTo(new { NewFiles = 1, SkippedFiles = 1, FailedFiles = 0 });
+        File.Exists(Path.Combine(MonthFolder, "IMG_0001.AAE")).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task EditFile_StaysAwayFromAnOlderPhoto_ThatHadTheSamePath()
+    {
+        _phone.Add("IMG_0001.JPG", created: new DateTime(2026, 10, 1));
+        await BackUpAsync();
+        var newer = _phone.Add("IMG_0001.JPG", created: new DateTime(2026, 10, 2), edits: [("IMG_0001.AAE", [1])]);
+        _phone.Errors[newer.SourcePath] = "Read error";
+
+        await BackUpAsync();
+        SavedFiles().Should().Equal("IMG_0001-1.AAE", "IMG_0001.JPG");
+
+        _phone.Errors.Clear();
+        await BackUpAsync();
+        SavedFiles().Should().Equal("IMG_0001-1.AAE", "IMG_0001-1.JPG", "IMG_0001.JPG");
+    }
+
+    [Fact]
+    public async Task EditFile_AddedLater_GoesBesideThePhotoSavedUnderAnotherDeviceId()
+    {
+        byte[] photo = Guid.NewGuid().ToByteArray();
+        _phone.Add("IMG_0001.JPG", photo);
+        await BackUpAsync();
+        _phone.Add("IMG_0001.JPG", photo, edits: [("IMG_0001.AAE", [1])]);
+
+        await _engine.StartBackupAsync(Device with { Udid = "other-id" }, Settings);
+
+        SavedFiles().Should().Equal("IMG_0001.AAE", "IMG_0001.JPG");
+    }
+
+    [Fact]
+    public async Task LostDatabase_MakesNoDuplicates_WhenANumberIsMissing()
+    {
+        var photos = Enumerable.Range(1, 3)
+            .Select(day => _phone.Add("IMG_0001.JPG", [(byte)day, 0], created: new DateTime(2026, 10, day), folder: "folder" + day))
+            .ToList();
+        await BackUpAsync();
+        File.Delete(Path.Combine(MonthFolder, "IMG_0001-1.JPG"));
+        await ExecuteAsync("DELETE FROM backed_up_files;");
+
+        var session = await _engine.StartBackupAsync(Device, Settings, [photos[2], photos[0]]);
+
+        session.Should().BeEquivalentTo(new { NewFiles = 0, IdenticalFiles = 2 });
+        SavedFiles().Should().Equal("IMG_0001-2.JPG", "IMG_0001.JPG");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task MissingRecord_IsKeptForRelinking_UntilThePhotoIsCopiedAgain(bool hasNewVersion)
+    {
+        var photo = _phone.Add("IMG_0001.JPG", [1, 1]);
+        await BackUpAsync();
+        string path = Path.Combine(MonthFolder, "IMG_0001.JPG");
+        File.Delete(path);
+        await _database.Repository.MarkMissingAsync(path);
+
+        await _database.Repository.CleanupPartialRecordsAsync(Device.Udid);
+        (await _database.Repository.GetRecordsAsync(includeMissing: true)).Should().ContainSingle("a search for moved files needs it");
+        (await _database.IsSavedAsync(Device.Udid, photo)).Should().BeFalse();
+
+        if (hasNewVersion)
+        {
+            _phone.Add("IMG_0001.JPG", [2, 2, 2]);
+        }
+
+        (await BackUpAsync()).NewFiles.Should().Be(1);
+        (await _database.Repository.GetRecordsAsync(includeMissing: true)).Should().ContainSingle(
+            "an old record must not come back as a second photo").Which.Status.Should().Be(BackupStatus.Complete);
+    }
+
+    [Fact]
+    public async Task MissingRecordOfAnotherDeviceId_IsGone_OnceThePhotoIsCopiedAgain()
+    {
+        _phone.Add("IMG_0001.JPG", [1, 1]);
+        await BackUpAsync();
+        string path = Path.Combine(MonthFolder, "IMG_0001.JPG");
+        File.Delete(path);
+        await _database.Repository.MarkMissingAsync(path);
+
+        await _engine.StartBackupAsync(Device with { Udid = "other-id" }, Settings);
+
+        (await _database.Repository.GetRecordsAsync(includeMissing: true)).Should().ContainSingle().Which.DeviceUdid.Should().Be("other-id");
+    }
+
+    /// <summary>Removes the backup folder, and makes all records point to a drive that is not connected.</summary>
+    private Task MoveRecordsToMissingDriveAsync()
+    {
+        char drive = Enumerable.Range('D', 23).Select(letter => (char)letter).Last(letter => !Directory.Exists(letter + @":\"));
+        Directory.Delete(Destination, recursive: true);
+        return ExecuteAsync($"UPDATE backed_up_files SET dest_path = '{drive}' || substr(dest_path, 2);");
     }
 
     /// <summary>Leaves a file and a record as version 0.3.0 did, which kept incomplete files.</summary>

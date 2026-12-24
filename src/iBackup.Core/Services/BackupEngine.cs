@@ -345,21 +345,20 @@ public sealed class BackupEngine : IBackupEngine
         ReportCopy(run, string.Empty, force: true);
         try
         {
-            var saved = new HashSet<object>();
             foreach (var item in pending)
             {
                 WaitWhilePaused(token);
                 token.ThrowIfCancellationRequested();
 
                 // The device can list one photo in two folders. The second listing matters only when the first failed.
-                if (saved.Contains(item.File.Identity))
+                if (run.Saved.Contains(item.File.Identity))
                 {
                     session.SkippedFiles++;
                     session.IdenticalFiles++;
                 }
-                else if (await TryCopyAsync(run, item, token))
+                else
                 {
-                    saved.Add(item.File.Identity);
+                    await TryCopyAsync(run, item, token);
                 }
             }
 
@@ -411,6 +410,11 @@ public sealed class BackupEngine : IBackupEngine
                 WaitWhilePaused(token);
                 token.ThrowIfCancellationRequested();
                 var item = remaining.Dequeue();
+                if (run.Saved.Contains(item.File.Identity))
+                {
+                    continue;
+                }
+
                 if (await TryCopyAsync(run, item, token))
                 {
                     sameInARow = 0;
@@ -451,12 +455,21 @@ public sealed class BackupEngine : IBackupEngine
         var failure = await CopyFileAsync(run, item, progress, token);
         if (failure == null)
         {
-            if (run.Failed.Remove(item))
+            run.FinishedBytes += item.File.FileSize;
+            run.Saved.Add(item.File.Identity);
+
+            // The same photo in another folder may have failed before. It is saved now too.
+            foreach (var solved in run.Failed.Where(failed => failed.File.Identity.Equals(item.File.Identity)).ToList())
             {
+                run.Failed.Remove(solved);
                 run.Session.FailedFiles--;
+                if (solved != item)
+                {
+                    run.Session.SkippedFiles++;
+                    run.Session.IdenticalFiles++;
+                }
             }
 
-            run.FinishedBytes += item.File.FileSize;
             return true;
         }
 
@@ -585,23 +598,47 @@ public sealed class BackupEngine : IBackupEngine
         var file = item.File;
         if (file.MediaType == MediaType.EditFile)
         {
+            // Another photo can have had the same path before, so the capture date must match. When only an edit file
+            // is tried again from the history, its photo is not known and its own date has to do.
             string stem = file.SourcePath[..^file.FileName.Length] + EditFiles.GetPhotoStem(file.FileName);
-            var records = await _manifestRepository.FindByStemAsync(device.Udid, stem);
-
-            // The clip of a Live Photo has the same name, but the edits belong to the still.
-            if ((records.Find(record => !MediaTypeHelper.IsVideoFile(record.FileName)) ?? records.FirstOrDefault()) is { } photo)
+            var taken = (item.Photo ?? file).CreationDate;
+            var records = (await _manifestRepository.FindByStemAsync(device.Udid, stem)).Where(record => record.CreationDate == taken).ToList();
+            if (item.Photo != null)
             {
-                string name = Path.GetFileNameWithoutExtension(photo.DestPath).Replace(
-                    Path.GetFileNameWithoutExtension(photo.FileName), Path.GetFileNameWithoutExtension(file.FileName), StringComparison.OrdinalIgnoreCase);
-                return Path.Combine(Path.GetDirectoryName(photo.DestPath)!, name + Path.GetExtension(file.FileName));
+                // This also finds a photo that was saved under another device id.
+                records.AddRange(await _manifestRepository.FindCopiesAsync(device.Udid, item.Photo));
             }
 
-            // The photo is not on record, for example because it failed. Use the name it would get.
-            file = item.Photo == null ? file : item.Photo with { FileName = file.FileName };
+            // The clip of a Live Photo has the same name, but the edits belong to the still.
+            var photo = records.Where(record => Directory.Exists(Path.GetDirectoryName(record.DestPath)))
+                .OrderBy(record => MediaTypeHelper.IsVideoFile(record.FileName)).FirstOrDefault();
+            if (photo != null)
+            {
+                return GetPathBeside(photo.DestPath, photo.FileName, file.FileName);
+            }
+
+            if (item.Photo != null)
+            {
+                // The photo failed, or its drive is not connected. Use the name it would get now, not that of another photo.
+                string free = BackupStore.NumberedNames(BuildPath(item.Photo)).First(path => !File.Exists(path));
+                return GetPathBeside(free, item.Photo.FileName, file.FileName);
+            }
         }
 
-        return PathPattern.Build(
-            settings.DestinationPath, settings.Rules.EffectiveFolderPattern, settings.Rules.FileNamePattern, device.Name, file);
+        return BuildPath(file);
+
+        string BuildPath(ScannedFile wanted) => PathPattern.Build(
+            settings.DestinationPath, settings.Rules.EffectiveFolderPattern, settings.Rules.FileNamePattern, device.Name, wanted);
+    }
+
+    /// <summary>
+    /// Gives an edit file the name that its photo has on the PC, which can contain a date or a number.
+    /// </summary>
+    private static string GetPathBeside(string photoPath, string photoName, string editName)
+    {
+        string name = Path.GetFileNameWithoutExtension(photoPath).Replace(
+            Path.GetFileNameWithoutExtension(photoName), Path.GetFileNameWithoutExtension(editName), StringComparison.OrdinalIgnoreCase);
+        return Path.Combine(Path.GetDirectoryName(photoPath)!, name + Path.GetExtension(editName));
     }
 
     private void ReportCopy(CopyRun run, string name, bool force, long written = 0)
@@ -774,6 +811,9 @@ public sealed class BackupEngine : IBackupEngine
         public bool IsFinished { get; set; }
 
         public List<CopyItem> Failed { get; } = [];
+
+        /// <summary>Gets the <see cref="ScannedFile.Identity"/> of each file that this run stored.</summary>
+        public HashSet<object> Saved { get; } = [];
 
         public SpeedMeter Speed { get; } = new();
     }

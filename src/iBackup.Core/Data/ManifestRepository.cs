@@ -43,17 +43,19 @@ public sealed class ManifestRepository : IManifestRepository
     }
 
     /// <inheritdoc/>
-    public Task<List<BackupFileRecord>> FindCopiesAsync(string deviceUdid, ScannedFile file)
+    public async Task<List<BackupFileRecord>> FindCopiesAsync(string deviceUdid, ScannedFile file)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(deviceUdid);
         ArgumentNullException.ThrowIfNull(file);
 
-        // Without a date from the device, the path is the only stable identity left, and only for that device.
+        // Without a date from the device, the path is the only stable identity left, and only for that device. The size must
+        // still match when it is known, because iOS gives the same path to different photos over time.
+        const string SameSize = "(file_size = @file_size OR source_size = @file_size)";
         string identity = file.HasKnownDate
-            ? "creation_date = @creation_date AND (file_size = @file_size OR source_size = @file_size)"
-            : "device_udid = @device_udid AND source_path = @source_path";
+            ? $"creation_date = @creation_date AND {SameSize}"
+            : $"device_udid = @device_udid AND source_path = @source_path AND (@file_size <= 0 OR {SameSize})";
 
-        return QueryAsync(
+        var copies = await QueryAsync(
             $"SELECT {FileColumns} FROM backed_up_files WHERE file_name = @file_name AND LOWER(status) = 'complete' AND {identity};",
             ParseFile,
             ("@device_udid", deviceUdid),
@@ -61,6 +63,11 @@ public sealed class ManifestRepository : IManifestRepository
             ("@file_size", file.FileSize),
             ("@creation_date", Format(file.CreationDate)),
             ("@source_path", file.SourcePath));
+
+        // New edits can have the same size as the old ones, so the date of the change counts too.
+        copies.RemoveAll(copy => file.MediaType == MediaType.EditFile
+            && file.ModificationDate is { } listed && copy.ModificationDate is { } saved && listed != saved);
+        return copies;
     }
 
     /// <inheritdoc/>
@@ -69,7 +76,9 @@ public sealed class ManifestRepository : IManifestRepository
         ArgumentNullException.ThrowIfNull(record);
         await using var connection = ManifestDatabase.GetConnection();
         await connection.OpenAsync();
-        await SaveRecordAsync(connection, null, record);
+        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync();
+        await SaveRecordAsync(connection, transaction, record);
+        await transaction.CommitAsync();
     }
 
     /// <inheritdoc/>
@@ -132,9 +141,9 @@ public sealed class ManifestRepository : IManifestRepository
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(deviceUdid);
         int rows = await ExecuteAsync(
-            "DELETE FROM backed_up_files WHERE device_udid = @device_udid AND LOWER(status) != 'complete';",
+            "DELETE FROM backed_up_files WHERE device_udid = @device_udid AND LOWER(status) NOT IN ('complete', 'missing');",
             ("@device_udid", deviceUdid));
-        _logger.LogInformation("Cleaned up {Count} non-complete records for device {DeviceUdid}.", rows, deviceUdid);
+        _logger.LogInformation("Cleaned up {Count} unfinished records for device {DeviceUdid}.", rows, deviceUdid);
     }
 
     /// <inheritdoc/>
@@ -244,7 +253,7 @@ public sealed class ManifestRepository : IManifestRepository
         """
         SELECT f.device_udid,
                COALESCE((SELECT s.device_name FROM backup_sessions s WHERE s.device_udid = f.device_udid ORDER BY s.id DESC LIMIT 1), '')
-        FROM (SELECT DISTINCT device_udid FROM backed_up_files) f;
+        FROM (SELECT DISTINCT device_udid FROM backed_up_files WHERE LOWER(status) = 'complete') f;
         """,
         reader =>
         {
@@ -404,7 +413,7 @@ public sealed class ManifestRepository : IManifestRepository
             ("@key", key),
             ("@value", value));
 
-    private static async Task SaveRecordAsync(SqliteConnection connection, SqliteTransaction? transaction, BackupFileRecord record)
+    private static async Task SaveRecordAsync(SqliteConnection connection, SqliteTransaction transaction, BackupFileRecord record)
     {
         await using var command = CreateCommand(
             connection,
@@ -444,6 +453,24 @@ public sealed class ManifestRepository : IManifestRepository
             ]);
         command.Transaction = transaction;
         record.Id = Convert.ToInt32(await command.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
+        if (!ScannedFile.IsKnownDate(record.CreationDate))
+        {
+            return;
+        }
+
+        // The photo is saved again. A record of its missing copy would come back as a second photo after a search for moved files.
+        await using var forget = CreateCommand(
+            connection,
+            """
+            DELETE FROM backed_up_files
+            WHERE LOWER(status) = 'missing' AND file_name = @file_name AND creation_date = @creation_date
+              AND ((device_udid = @device_udid AND source_path = @source_path)
+                OR file_size = @file_size
+                OR (source_size > 0 AND source_size = @source_size));
+            """,
+            [.. SourceParameters(record), ("@file_size", record.FileSize), ("@source_size", record.SourceSize)]);
+        forget.Transaction = transaction;
+        await forget.ExecuteNonQueryAsync();
     }
 
     private static (string Name, object? Value)[] SourceParameters(BackupFileRecord record) =>
