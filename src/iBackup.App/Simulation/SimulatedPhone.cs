@@ -12,6 +12,7 @@ using iBackup.Core.Services;
 /// <summary>
 /// A pretend iPhone for development. Set IBACKUP_SIMULATE=1 in a debug build, and IBACKUP_DATA_DIR to a test folder.
 /// A file named "phone-away" in that folder unplugs it, and one named "phone-healthy" makes every file arrive complete.
+/// One named "phone-slow" makes reading its list take long enough to try leaving a page meanwhile.
 /// </summary>
 public sealed class SimulatedPhone(ISettingsStore settings) : IDeviceMonitor, IMediaScanner, IFileTransferService
 {
@@ -80,7 +81,7 @@ public sealed class SimulatedPhone(ISettingsStore settings) : IDeviceMonitor, IM
         EditCopiedPhoto();
         foreach (var file in _files.Values.Select(entry => entry.File).Where(file => file.MediaType != MediaType.EditFile).ToList())
         {
-            await Task.Delay(15, ct);
+            await Task.Delay(HasMark("phone-slow") ? 150 : 15, ct);
             yield return file;
         }
     }
