@@ -68,10 +68,10 @@ public sealed partial class SecondCopyViewModel : ObservableObject
             return status.State switch
             {
                 SecondCopyState.Running when IsComparing => "Checking what needs to be copied",
-                SecondCopyState.Running => $"Copied {status.Progress!.FilesDone:N0} of {Format.Files(status.Progress.FilesTotal)}, " +
+                SecondCopyState.Running => $"{status.Progress!.FilesDone:N0} of {Format.Files(status.Progress.FilesTotal)}, " +
                     $"{Format.Size(status.Progress.BytesDone)} of {Format.Size(status.Progress.BytesTotal)}",
-                SecondCopyState.UpToDate => $"Updated {When(status)}. {status.Message}".Trim(),
-                SecondCopyState.Incomplete => $"Not complete, {When(status)}. {status.Message}",
+                SecondCopyState.UpToDate => $"Last updated: {When(status)}. {status.Message}".Trim(),
+                SecondCopyState.Incomplete => $"Not complete. Last tried: {When(status)}. {status.Message}",
                 SecondCopyState.Stopped => "Stopped. The next backup continues with the rest.",
                 SecondCopyState.Waiting => $"Waiting. {status.Message} Copying continues by itself when the folder is back.",
                 SecondCopyState.DriveFull or SecondCopyState.Problem => $"Needs attention. {status.Message}",
@@ -80,8 +80,17 @@ public sealed partial class SecondCopyViewModel : ObservableObject
         }
     }
 
-    /// <summary>Gets one line for other pages.</summary>
-    public string Line => $"Second copy: {StatusText}";
+    /// <summary>Gets one line for other pages. Settings has the details.</summary>
+    public string Line => _service.Status switch
+    {
+        { State: SecondCopyState.Running } => "Second copy: copying now",
+        { State: SecondCopyState.UpToDate, Message.Length: > 0 } status => $"Second copy: last updated {When(status)}. Settings has a note about it.",
+        { State: SecondCopyState.UpToDate } status => $"Second copy: last updated {When(status)}",
+        { State: SecondCopyState.Waiting } => "Second copy: waiting for its folder",
+        { State: SecondCopyState.Stopped } => "Second copy: stopped before it was complete",
+        { State: SecondCopyState.Incomplete or SecondCopyState.DriveFull or SecondCopyState.Problem } => "Second copy: needs attention. See Settings.",
+        _ => "Second copy: nothing copied yet"
+    };
 
     /// <summary>
     /// Uses a folder for the second copy. Returns the reason when it cannot be used.

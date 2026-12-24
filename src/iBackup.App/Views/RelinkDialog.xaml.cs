@@ -109,8 +109,8 @@ public sealed partial class RelinkDialog : ContentDialog
         FolderChoice.IsChecked = true;
         FolderChoice.Visibility = Show.If(newFolder != null);
 
-        PrimaryButtonText = _plan == null ? "Choose another folder" : $"Update {Format.Files(plan.Found.Count)}";
-        SecondaryButtonText = _plan == null ? string.Empty : "Choose another folder";
+        PrimaryButtonText = _plan == null ? "Other folder" : $"Update {Format.Files(plan.Found.Count)}";
+        SecondaryButtonText = _plan == null ? string.Empty : "Other folder";
         CloseButtonText = "Cancel";
     }
 

@@ -48,5 +48,6 @@ public sealed partial class SafeToDeletePage : Page
         Message.Message = text;
         Message.Severity = severity;
         Message.IsOpen = true;
+        Message.Visibility = Visibility.Visible;
     }
 }

@@ -30,9 +30,11 @@
             <ListView.Header>
                 <StackPanel MaxWidth="880" Spacing="{StaticResource PageSpacing}" Margin="0,0,0,16">
                     <TextBlock Text="Review duplicates" Style="{StaticResource PageTitleStyle}" />
-                    <InfoBar IsOpen="{x:Bind h:Show.HasText(ViewModel.ResultTitle), Mode=OneWay}" Severity="Informational"
+                    <InfoBar IsOpen="{x:Bind h:Show.HasText(ViewModel.ResultTitle), Mode=OneWay}" Severity="Informational" IsClosable="False"
+                             Visibility="{x:Bind h:Show.IfText(ViewModel.ResultTitle), Mode=OneWay}"
                              Title="{x:Bind ViewModel.ResultTitle, Mode=OneWay}" Message="{x:Bind ViewModel.ResultText, Mode=OneWay}" />
                     <InfoBar IsOpen="{x:Bind h:Show.HasText(ViewModel.Error), Mode=OneWay}" IsClosable="False" Severity="Error"
+                             Visibility="{x:Bind h:Show.IfText(ViewModel.Error), Mode=OneWay}"
                              Title="The files could not be compared" Message="{x:Bind ViewModel.Error, Mode=OneWay}" />
                     <Border Style="{StaticResource SurfaceCardStyle}" Visibility="{x:Bind h:Show.If(ViewModel.IsBusy), Mode=OneWay}">
                         <StackPanel Spacing="12">

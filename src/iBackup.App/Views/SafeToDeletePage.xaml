@@ -17,8 +17,9 @@
                 <TextBlock Text="Safe to delete report" Style="{StaticResource PageTitleStyle}" />
                 <TextBlock Style="{StaticResource SupportingTextStyle}"
                            Text="Shows which photos and videos on your phone have a checked, complete copy on this PC. iBackup never deletes anything from your phone." />
-                <InfoBar x:Name="Message" />
+                <InfoBar x:Name="Message" IsClosable="False" Visibility="Collapsed" />
                 <InfoBar IsOpen="{x:Bind h:Show.HasText(ViewModel.Error), Mode=OneWay}" IsClosable="False" Severity="Error"
+                         Visibility="{x:Bind h:Show.IfText(ViewModel.Error), Mode=OneWay}"
                          Title="The report could not be made" Message="{x:Bind ViewModel.Error, Mode=OneWay}" />
                 <Border Style="{StaticResource SurfaceCardStyle}" Visibility="{x:Bind h:Show.If(ViewModel.IsBusy), Mode=OneWay}">
                     <StackPanel Spacing="12">

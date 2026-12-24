@@ -24,7 +24,7 @@ public sealed partial class DuplicateChoice(DuplicateFile file, string groupName
     public string Name => Path.GetFileName(File.Path);
 
     /// <summary>Gets the folder, the date, and whether this one is suggested.</summary>
-    public string Details => $"{(_isSuggested ? "Suggested. " : string.Empty)}Saved {Format.When(File.SavedAt)}. {Path.GetDirectoryName(File.Path)}";
+    public string Details => $"{(_isSuggested ? "Suggested. " : string.Empty)}Saved: {Format.When(File.SavedAt)}. {Path.GetDirectoryName(File.Path)}";
 
     /// <summary>Gets the name for screen readers.</summary>
     public string KeepText => $"Keep {Name}";
