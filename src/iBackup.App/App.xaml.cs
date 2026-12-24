@@ -201,6 +201,7 @@ public partial class App : Application
             return;
         }
 #endif
+        services.AddSingleton<DeviceConnections>();
         services.AddSingleton<IDeviceMonitor, DeviceMonitorService>();
         services.AddSingleton<IMediaScanner, MediaScannerService>();
         services.AddSingleton<IFileTransferService, FileTransferService>();
