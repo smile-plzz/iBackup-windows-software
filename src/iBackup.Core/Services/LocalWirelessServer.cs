@@ -48,10 +48,13 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
     private readonly SemaphoreSlim _transferGate = new(1, 1);
     private readonly ConcurrentDictionary<string, Transfer> _transfers = new();
 
-    /// <summary>Fingerprints of files that were compared before. Reading a long video for every question would take too long.</summary>
-    private readonly ConcurrentDictionary<string, (long Size, DateTime Written, string Hash)> _hashes = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Fingerprints of files that were compared before, or are being read. Reading a long video for every question would take too long.</summary>
+    private readonly Dictionary<string, (long Size, DateTime Written, Task<string> Hash)> _hashes = new(StringComparer.OrdinalIgnoreCase);
 
     private volatile Running? _running;
+
+    /// <summary>Gets or sets how a file is read for its fingerprint, so a test can make it slow.</summary>
+    internal Func<string, CancellationToken, Task<string>> ComputeHash { get; set; } = BackupEngine.ComputeFileHashAsync;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="LocalWirelessServer"/> class.
@@ -460,18 +463,31 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
                 return false;
             }
 
-            if (!_hashes.TryGetValue(saved.DestPath, out var known) || known.Size != file.Length || known.Written != file.LastWriteTimeUtc)
-            {
-                known = (file.Length, file.LastWriteTimeUtc, await BackupEngine.ComputeFileHashAsync(saved.DestPath, ct));
-                _hashes[saved.DestPath] = known;
-            }
-
-            return known.Hash == saved.Sha256Hash;
+            return await GetHashAsync(file).WaitAsync(ct) == saved.Sha256Hash;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             _logger.LogWarning(ex, "Could not compare {Path} with the phone.", saved.DestPath);
             return false;
+        }
+    }
+
+    /// <summary>
+    /// Reads a file once for all requests. It goes on when a phone stops waiting, so the next question finds the answer.
+    /// </summary>
+    private Task<string> GetHashAsync(FileInfo file)
+    {
+        lock (_hashes)
+        {
+            if (!_hashes.TryGetValue(file.FullName, out var known)
+                || known.Size != file.Length || known.Written != file.LastWriteTimeUtc || known.Hash.IsFaulted || known.Hash.IsCanceled)
+            {
+                var stopping = _running?.Stopping.Token ?? new CancellationToken(canceled: true);
+                known = (file.Length, file.LastWriteTimeUtc, Task.Run(() => ComputeHash(file.FullName, stopping), stopping));
+                _hashes[file.FullName] = known;
+            }
+
+            return known.Hash;
         }
     }
 

@@ -152,6 +152,43 @@ public sealed class LocalWirelessServerTests : IAsyncLifetime
         (await CheckAsync("IMG_0001.jpg", content.Length, signature)).Should().BeTrue("the new copy is good");
     }
 
+    [Fact]
+    public async Task ComparingALargeFile_GoesOnWhenThePhoneStopsWaiting_AndHappensOnce()
+    {
+        using var upload = await UploadAsync("IMG_0001.mov", [1, 2, 3]);
+        string path = SavedFiles()[0];
+        string signature = await LocalWirelessServer.ComputeSignatureAsync(path);
+        string hash = await BackupEngine.ComputeFileHashAsync(path);
+        var finish = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int started = 0;
+        var token = CancellationToken.None;
+        _server.ComputeHash = (_, ct) =>
+        {
+            Interlocked.Increment(ref started);
+            token = ct;
+            return finish.Task;
+        };
+
+        using (var impatient = new CancellationTokenSource(TimeSpan.FromMilliseconds(500)))
+        {
+            var request = new HttpRequestMessage(HttpMethod.Get, $"/api/check?client={Client}&name=IMG_0001.mov&size=3&sig={signature}");
+            request.Headers.Add("X-iBackup-Key", Key);
+            await FluentActions.Awaiting(() => _http.SendAsync(request, impatient.Token)).Should().ThrowAsync<OperationCanceledException>();
+        }
+
+        var second = CheckAsync("IMG_0001.mov", 3, signature);
+        var third = CheckAsync("IMG_0001.mov", 3, signature);
+        await Task.Delay(300);
+        token.IsCancellationRequested.Should().BeFalse();
+        finish.SetResult(hash);
+
+        (await second).Should().BeTrue();
+        (await third).Should().BeTrue();
+        started.Should().Be(1);
+        await _server.StopAsync();
+        token.IsCancellationRequested.Should().BeTrue("reading must not go on after Wi-Fi backup is turned off");
+    }
+
     [Theory]
     [InlineData("/api/pair", false)]
     [InlineData("/api/pair", true)]
