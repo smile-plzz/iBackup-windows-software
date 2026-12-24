@@ -30,7 +30,7 @@ public sealed class VerificationReport
     /// <summary>Gets the drives that are not connected.</summary>
     public SortedSet<string> UnavailableDrives { get; } = new(StringComparer.OrdinalIgnoreCase);
 
-    /// <summary>Gets the number of records checked.</summary>
+    /// <summary>Gets the number of files checked.</summary>
     public int Total => Verified + SizeOnly + Missing.Count + Changed.Count + Unreadable.Count + Unavailable;
 }
 
@@ -85,7 +85,7 @@ public sealed class BackupVerifier(IManifestRepository repository, ILogger<Backu
         ArgumentNullException.ThrowIfNull(report);
         foreach (var record in report.Missing.Where(record => !File.Exists(record.DestPath)))
         {
-            await repository.UpdateRecordStatusAsync(record.Id, BackupStatus.Missing);
+            await repository.MarkMissingAsync(record.DestPath);
         }
     }
 

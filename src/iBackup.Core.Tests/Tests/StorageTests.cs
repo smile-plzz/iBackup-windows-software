@@ -150,6 +150,66 @@ public sealed class StorageTests : IDisposable
     }
 
     [Fact]
+    public async Task UpgradeFromVersion3_KeepsEveryRecord_AndLeavesSettingsAlone()
+    {
+        CreateVersion3Database();
+
+        var store = await CreateStoreAsync();
+
+        store.Resolve("phone").DestinationPath.Should().Be(AppPaths.DefaultDestination, "version 3 already converted the old settings");
+        var files = await Repository.GetFilesAsync(new LibraryQuery { OldestFirst = true }, 0, 10);
+        files.Should().HaveCount(2);
+        files[0].Should().BeEquivalentTo(new BackupFileRecord
+        {
+            Id = 7,
+            DeviceUdid = "phone",
+            SourcePath = "/1",
+            DestPath = @"E:\Phone\IMG_0001.HEIC",
+            FileName = "IMG_0001.HEIC",
+            FileSize = 10,
+            SourceSize = 8,
+            CreationDate = new DateTime(2026, 10, 1),
+            ModificationDate = new DateTime(2026, 10, 2),
+            Sha256Hash = "abc",
+            MediaType = MediaType.Photo,
+            BackupDate = new DateTime(2026, 10, 13, 0, 0, 0, DateTimeKind.Utc),
+            SessionId = 1
+        });
+        (await Repository.GetBackupHistoryAsync()).Should().ContainSingle()
+            .Which.Should().BeEquivalentTo(new { Id = 1, NewFiles = 2, ReplacedFiles = 0, IdenticalFiles = 0 });
+        Directory.GetFiles(_database.Folder, "*.bak").Should().ContainSingle().Which.Should().EndWith(".before-v4-from-v3.bak");
+
+        // Another photo at the same path gets its own record, with a new id.
+        var reused = files[0];
+        reused.CreationDate = new DateTime(2026, 11, 1);
+        await Repository.RecordBackupAsync(reused);
+        reused.Id.Should().Be(10);
+    }
+
+    [Fact]
+    public async Task SeveralRecordsOfOneFile_AreShownAndCountedOnce()
+    {
+        await Repository.InitializeAsync();
+        var file = await AddRealFileAsync("photo.jpg", "photo", sessionId: 1);
+        await AddFileAsync("copy.jpg", DateTime.Now, MediaType.Photo, file.DestPath.ToUpperInvariant(), file.Sha256Hash, file.FileSize);
+        await AddFileAsync("another.jpg", DateTime.Now, MediaType.Photo, file.DestPath, file.Sha256Hash, file.FileSize);
+        var verifier = new BackupVerifier(Repository, NullLogger<BackupVerifier>.Instance);
+
+        (await Repository.GetFilesAsync(new LibraryQuery(), 0, 10)).Should().ContainSingle().Which.FileName.Should().Be("photo.jpg");
+        (await Repository.GetFilesAsync(new LibraryQuery { Search = "copy" }, 0, 10)).Should().ContainSingle();
+        (await Repository.GetLibrarySummaryAsync(new LibraryQuery())).Should().Be(new LibrarySummary(1, 5));
+        (await Repository.GetStatsAsync()).Should().BeEquivalentTo(new { TotalBackedUpFiles = 1, TotalBackedUpBytes = 5L });
+        (await verifier.VerifyAsync()).Should().BeEquivalentTo(new { Verified = 1, Total = 1 });
+
+        File.Delete(file.DestPath);
+        var report = await verifier.VerifyAsync();
+        await verifier.MarkMissingAsync(report);
+
+        report.Missing.Should().ContainSingle();
+        (await Repository.GetLibrarySummaryAsync(new LibraryQuery())).Files.Should().Be(0, "no record of the missing file may keep it from being copied again");
+    }
+
+    [Fact]
     public async Task Library_FiltersByTypeDateAndName()
     {
         await Repository.InitializeAsync();
@@ -224,7 +284,7 @@ public sealed class StorageTests : IDisposable
         return store;
     }
 
-    private async Task<BackupFileRecord> AddFileAsync(string name, DateTime created, MediaType type, string? path = null, string? hash = null, long size = 10)
+    private async Task<BackupFileRecord> AddFileAsync(string name, DateTime created, MediaType type, string? path = null, string? hash = null, long size = 10, int? sessionId = null)
     {
         var record = new BackupFileRecord
         {
@@ -236,17 +296,18 @@ public sealed class StorageTests : IDisposable
             CreationDate = created,
             MediaType = type,
             BackupDate = DateTime.UtcNow,
-            Sha256Hash = hash
+            Sha256Hash = hash,
+            SessionId = sessionId
         };
         await Repository.RecordBackupAsync(record);
         return record;
     }
 
-    private async Task<BackupFileRecord> AddRealFileAsync(string name, string content)
+    private async Task<BackupFileRecord> AddRealFileAsync(string name, string content, int? sessionId = null)
     {
         string path = Path.Combine(_database.Folder, name);
         await File.WriteAllTextAsync(path, content);
-        return await AddFileAsync(name, DateTime.Now, MediaType.Photo, path, await BackupEngine.ComputeFileHashAsync(path), content.Length);
+        return await AddFileAsync(name, DateTime.Now, MediaType.Photo, path, await BackupEngine.ComputeFileHashAsync(path), content.Length, sessionId);
     }
 
     /// <summary>
@@ -279,6 +340,36 @@ public sealed class StorageTests : IDisposable
             INSERT INTO device_settings (device_udid, device_name, destination_path, auto_backup, organization_mode, include_raw, schedule_json) VALUES
                 ('global_default', 'global_default', 'D:\Default', 0, 'ByYearMonth', 0, '{"IsEnabled":true,"Frequency":3,"ScheduledTime":"21:00:00"}'),
                 ('phone', 'phone', 'E:\Phone', 0, 'ByYearMonth', 1, NULL);
+            """;
+        command.ExecuteNonQuery();
+    }
+
+    /// <summary>
+    /// Builds the schema as v0.3.0 created it, with settings from an older version that were converted already.
+    /// </summary>
+    private void CreateVersion3Database()
+    {
+        CreateLegacyDatabase();
+        using var connection = new SqliteConnection($"Data Source={_database.DatabasePath}");
+        connection.Open();
+        using var command = connection.CreateCommand();
+        command.CommandText = """
+            ALTER TABLE backed_up_files ADD COLUMN source_size INTEGER NOT NULL DEFAULT 0;
+            ALTER TABLE backed_up_files ADD COLUMN session_id INTEGER;
+            ALTER TABLE backup_sessions ADD COLUMN error_message TEXT;
+            CREATE TABLE app_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE INDEX idx_fingerprint ON backed_up_files(device_udid, file_name, file_size, creation_date);
+            CREATE INDEX idx_name_size ON backed_up_files(file_name, file_size);
+            CREATE INDEX idx_hash ON backed_up_files(sha256_hash);
+            CREATE INDEX idx_created ON backed_up_files(creation_date);
+            DELETE FROM backed_up_files;
+            INSERT INTO backed_up_files VALUES
+                (7, 'phone', '/1', 'E:\Phone\IMG_0001.HEIC', 'IMG_0001.HEIC', 10, '2026-10-01T00:00:00.0000000', '2026-10-02T00:00:00.0000000',
+                 'abc', 'Photo', '2026-10-13T00:00:00.0000000Z', 'Complete', 8, 1),
+                (9, 'phone', '/2', 'E:\Phone\IMG_0002.HEIC', 'IMG_0002.HEIC', 20, '2026-10-03T00:00:00.0000000', NULL,
+                 NULL, 'Photo', '2026-10-13T00:00:00.0000000Z', 'Complete', 20, 1);
+            UPDATE backup_sessions SET new_files = 2;
+            PRAGMA user_version = 3;
             """;
         command.ExecuteNonQuery();
     }

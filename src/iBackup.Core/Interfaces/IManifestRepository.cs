@@ -10,14 +10,22 @@ public interface IManifestRepository
     /// <summary>Creates or upgrades the manifest.</summary>
     Task InitializeAsync();
 
-    /// <summary>Checks whether a device file already has a complete copy on record.</summary>
+    /// <summary>
+    /// Checks whether a device file already has a complete copy on record. The same name, capture date, and size count on
+    /// any device id. A file without a known date is recognized only by its path on the same device.
+    /// </summary>
     Task<bool> IsFileBackedUpAsync(string deviceUdid, ScannedFile file);
 
-    /// <summary>Adds or replaces the record for one copied file.</summary>
+    /// <summary>
+    /// Adds the record for one file, or updates the one with the same device, path, capture date, and listed size.
+    /// </summary>
     Task RecordBackupAsync(BackupFileRecord record);
 
-    /// <summary>Changes the status of one record.</summary>
-    Task UpdateRecordStatusAsync(int recordId, BackupStatus status);
+    /// <summary>Records a new version, and removes the records of the same photo that point to the replaced file, in one step.</summary>
+    Task RecordReplacementAsync(BackupFileRecord record, string replacedPath);
+
+    /// <summary>Marks every record of a PC file as missing, so the file is copied again.</summary>
+    Task MarkMissingAsync(string destPath);
 
     /// <summary>Removes records that are not complete, so their files are copied again.</summary>
     Task CleanupPartialRecordsAsync(string deviceUdid);
@@ -25,13 +33,19 @@ public interface IManifestRepository
     /// <summary>Finds complete records with the same name and size on any device.</summary>
     Task<List<BackupFileRecord>> FindByNameAndSizeAsync(string fileName, long fileSize);
 
-    /// <summary>Finds a complete record with the same content on any device.</summary>
-    Task<BackupFileRecord?> FindByHashAsync(string sha256Hash);
+    /// <summary>Finds complete records with the same stored size on any device, oldest first.</summary>
+    Task<List<BackupFileRecord>> FindBySizeAsync(long fileSize);
 
-    /// <summary>Reads one page of backed up files.</summary>
+    /// <summary>Finds complete records that point to a PC file.</summary>
+    Task<List<BackupFileRecord>> FindByPathAsync(string destPath);
+
+    /// <summary>Finds complete records of the same photo: same device, path, name, and capture date, newest first.</summary>
+    Task<List<BackupFileRecord>> FindVersionsAsync(BackupFileRecord record);
+
+    /// <summary>Reads one page of backed up files. Each PC file is listed once.</summary>
     Task<List<BackupFileRecord>> GetFilesAsync(LibraryQuery query, int offset, int limit);
 
-    /// <summary>Counts the files that match a query.</summary>
+    /// <summary>Counts the PC files that match a query.</summary>
     Task<LibrarySummary> GetLibrarySummaryAsync(LibraryQuery query);
 
     /// <summary>Lists the devices that appear in the manifest.</summary>

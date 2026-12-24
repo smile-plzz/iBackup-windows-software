@@ -1,5 +1,7 @@
 namespace iBackup.Core.Models;
 
+using iBackup.Core.Services;
+
 /// <summary>
 /// Represents a discrete backup run session and its aggregated outcome.
 /// </summary>
@@ -46,6 +48,17 @@ public class BackupSession
     public int SkippedFiles { get; set; }
 
     /// <summary>
+    /// Gets or sets how many of the new files replaced an older version. They are also counted in <see cref="NewFiles"/>.
+    /// </summary>
+    public int ReplacedFiles { get; set; }
+
+    /// <summary>
+    /// Gets or sets how many of the skipped files had the same content as a saved file, or were listed twice.
+    /// They are also counted in <see cref="SkippedFiles"/>.
+    /// </summary>
+    public int IdenticalFiles { get; set; }
+
+    /// <summary>
     /// Gets or sets the number of files that failed during transfer.
     /// </summary>
     public int FailedFiles { get; set; }
@@ -64,4 +77,24 @@ public class BackupSession
     /// Gets or sets why the session stopped early, if it did.
     /// </summary>
     public string? ErrorMessage { get; set; }
+
+    /// <summary>
+    /// Counts one stored file.
+    /// </summary>
+    internal void Count(StoreOutcome outcome, long bytes)
+    {
+        if (outcome == StoreOutcome.Identical)
+        {
+            SkippedFiles++;
+            IdenticalFiles++;
+            return;
+        }
+
+        NewFiles++;
+        TotalBytes += bytes;
+        if (outcome == StoreOutcome.Replaced)
+        {
+            ReplacedFiles++;
+        }
+    }
 }

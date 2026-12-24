@@ -26,6 +26,7 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
     private static readonly Lazy<string> Page = new(ReadPage);
 
     private readonly IManifestRepository _repository;
+    private readonly BackupStore _store;
     private readonly ILogger<LocalWirelessServer> _logger;
     private readonly SemaphoreSlim _stateGate = new(1, 1);
     private readonly SemaphoreSlim _transferGate = new(1, 1);
@@ -36,9 +37,10 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
     /// <summary>
     /// Initializes a new instance of the <see cref="LocalWirelessServer"/> class.
     /// </summary>
-    public LocalWirelessServer(IManifestRepository repository, ILogger<LocalWirelessServer> logger)
+    public LocalWirelessServer(IManifestRepository repository, BackupStore store, ILogger<LocalWirelessServer> logger)
     {
         _repository = repository ?? throw new ArgumentNullException(nameof(repository));
+        _store = store ?? throw new ArgumentNullException(nameof(store));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -372,53 +374,33 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
         string destination = PathPattern.Build(
             options.DestinationPath, options.Rules.EffectiveFolderPattern, options.Rules.FileNamePattern, transfer.Session.DeviceName, file);
         Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
-        string partial = $"{destination}.{Guid.NewGuid():N}.partial";
+        string partial = BackupStore.GetReceivePath(destination);
 
         try
         {
             string hash = await SaveBodyAsync(context, partial, name, size);
-            if (await _repository.FindByHashAsync(hash) is { } existing)
-            {
-                transfer.Count(session => session.SkippedFiles++);
-                return new WirelessResult(name, WirelessOutcome.Duplicate, existing.DestPath);
-            }
-
             if (options.Rules.KeepOriginalDates)
             {
                 File.SetLastWriteTime(partial, captured);
             }
 
-            destination = MoveToFreeName(partial, destination);
-            try
+            var record = new BackupFileRecord
             {
-                await _repository.RecordBackupAsync(new BackupFileRecord
-                {
-                    DeviceUdid = transfer.Session.DeviceUdid,
-                    SourcePath = file.SourcePath,
-                    DestPath = destination,
-                    FileName = name,
-                    FileSize = size,
-                    SourceSize = size,
-                    CreationDate = captured,
-                    Sha256Hash = hash,
-                    MediaType = file.MediaType,
-                    BackupDate = DateTime.UtcNow,
-                    SessionId = transfer.Session.Id
-                });
-            }
-            catch
-            {
-                // The phone is told that this file failed, so do not leave an untracked copy behind.
-                File.Delete(destination);
-                throw;
-            }
-
-            transfer.Count(session =>
-            {
-                session.NewFiles++;
-                session.TotalBytes += size;
-            });
-            return new WirelessResult(name, WirelessOutcome.Saved, destination);
+                DeviceUdid = transfer.Session.DeviceUdid,
+                SourcePath = file.SourcePath,
+                FileName = name,
+                FileSize = size,
+                SourceSize = size,
+                CreationDate = captured,
+                Sha256Hash = hash,
+                MediaType = file.MediaType,
+                BackupDate = DateTime.UtcNow,
+                SessionId = transfer.Session.Id
+            };
+            var outcome = await _store.SaveAsync(partial, destination, record, alwaysHash: true, context.RequestAborted);
+            transfer.Count(session => session.Count(outcome, size));
+            return new WirelessResult(
+                name, outcome == StoreOutcome.Identical ? WirelessOutcome.Duplicate : WirelessOutcome.Saved, record.DestPath);
         }
         finally
         {
@@ -457,23 +439,6 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
         }
 
         return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
-    }
-
-    private static string MoveToFreeName(string partial, string destination)
-    {
-        while (true)
-        {
-            string candidate = BackupEngine.ResolveAvailableDestinationPath(destination);
-            try
-            {
-                File.Move(partial, candidate, overwrite: false);
-                return candidate;
-            }
-            catch (IOException) when (File.Exists(candidate) && File.Exists(partial))
-            {
-                // Another upload took the name first. Look for the next free one.
-            }
-        }
     }
 
     private async Task<Transfer> GetTransferAsync(string client, HttpContext context)

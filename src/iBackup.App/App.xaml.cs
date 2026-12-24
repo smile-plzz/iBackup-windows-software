@@ -168,6 +168,8 @@ public partial class App : Application
         {
             services.AddSingleton<IManifestRepository, ManifestRepository>();
             services.AddSingleton<ISettingsStore, SettingsStore>();
+            services.AddSingleton<IRecycleBin, WindowsRecycleBin>();
+            services.AddSingleton<BackupStore>();
             services.AddSingleton<IBackupEngine, BackupEngine>();
             services.AddSingleton<IBackupSchedulerService, BackupSchedulerService>();
             services.AddSingleton<ILocalWirelessServer, LocalWirelessServer>();

@@ -9,11 +9,13 @@ using Microsoft.Data.Sqlite;
 public static class ManifestDatabase
 {
     /// <summary>The schema version written by this release.</summary>
-    public const int SchemaVersion = 3;
+    public const int SchemaVersion = 4;
 
     private const string DatabaseFileName = "manifest.db";
 
-    private const string CreateTablesSql = """
+    // iOS gives the same path to different photos over time, and an edited photo keeps its path. The capture date and
+    // the listed size are therefore part of the identity, so an older copy that is kept also keeps its record.
+    private const string CreateFilesTableSql = """
         CREATE TABLE IF NOT EXISTS backed_up_files (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             device_udid TEXT NOT NULL,
@@ -27,9 +29,13 @@ public static class ManifestDatabase
             media_type TEXT NOT NULL,
             backup_date TEXT NOT NULL,
             status TEXT NOT NULL DEFAULT 'complete',
-            UNIQUE(device_udid, source_path)
+            source_size INTEGER NOT NULL DEFAULT 0,
+            session_id INTEGER,
+            UNIQUE(device_udid, source_path, creation_date, source_size)
         );
+        """;
 
+    private const string CreateTablesSql = """
         CREATE TABLE IF NOT EXISTS backup_sessions (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
             device_udid TEXT NOT NULL,
@@ -65,7 +71,8 @@ public static class ManifestDatabase
     private const string CreateIndexesSql = """
         CREATE INDEX IF NOT EXISTS idx_fingerprint ON backed_up_files(device_udid, file_name, file_size, creation_date);
         CREATE INDEX IF NOT EXISTS idx_name_size ON backed_up_files(file_name, file_size);
-        CREATE INDEX IF NOT EXISTS idx_hash ON backed_up_files(sha256_hash);
+        CREATE INDEX IF NOT EXISTS idx_size ON backed_up_files(file_size);
+        CREATE INDEX IF NOT EXISTS idx_dest ON backed_up_files(dest_path COLLATE NOCASE);
         CREATE INDEX IF NOT EXISTS idx_created ON backed_up_files(creation_date);
         CREATE INDEX IF NOT EXISTS idx_failures_session ON session_failures(session_id);
         """;
@@ -120,12 +127,24 @@ public static class ManifestDatabase
 
         using var transaction = connection.BeginTransaction();
         Execute(connection, transaction, CreateTablesSql);
-        AddColumn(connection, transaction, "backed_up_files", "source_size", "INTEGER NOT NULL DEFAULT 0");
-        AddColumn(connection, transaction, "backed_up_files", "session_id", "INTEGER");
+        if (isUpgrade)
+        {
+            AddColumn(connection, transaction, "backed_up_files", "source_size", "INTEGER NOT NULL DEFAULT 0");
+            AddColumn(connection, transaction, "backed_up_files", "session_id", "INTEGER");
+            RebuildFilesTable(connection, transaction);
+        }
+        else
+        {
+            Execute(connection, transaction, CreateFilesTableSql);
+        }
+
         AddColumn(connection, transaction, "backup_sessions", "error_message", "TEXT");
+        AddColumn(connection, transaction, "backup_sessions", "replaced_files", "INTEGER NOT NULL DEFAULT 0");
+        AddColumn(connection, transaction, "backup_sessions", "identical_files", "INTEGER NOT NULL DEFAULT 0");
         Execute(connection, transaction, CreateIndexesSql);
 
-        if (isUpgrade)
+        // Version 3 already converted the old settings. Doing it again would bring back devices reset since then.
+        if (isUpgrade && version < 3)
         {
             LegacySettingsMigration.Run(connection, transaction);
         }
@@ -187,6 +206,20 @@ public static class ManifestDatabase
         }
 
         File.Move(temporaryPath, copyPath);
+    }
+
+    /// <summary>
+    /// Moves every record to a table with the current uniqueness rule, which SQLite cannot change in place.
+    /// </summary>
+    private static void RebuildFilesTable(SqliteConnection connection, SqliteTransaction transaction)
+    {
+        const string Columns =
+            "id, device_udid, source_path, dest_path, file_name, file_size, creation_date, modification_date, " +
+            "sha256_hash, media_type, backup_date, status, source_size, session_id";
+        Execute(connection, transaction, "ALTER TABLE backed_up_files RENAME TO backed_up_files_old;");
+        Execute(connection, transaction, CreateFilesTableSql);
+        Execute(connection, transaction, $"INSERT INTO backed_up_files ({Columns}) SELECT {Columns} FROM backed_up_files_old;");
+        Execute(connection, transaction, "DROP TABLE backed_up_files_old;");
     }
 
     private static void AddColumn(SqliteConnection connection, SqliteTransaction transaction, string table, string column, string definition)

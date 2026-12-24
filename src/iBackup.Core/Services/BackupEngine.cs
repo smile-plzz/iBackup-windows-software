@@ -19,6 +19,7 @@ public sealed class BackupEngine : IBackupEngine
     private readonly IMediaScanner _mediaScanner;
     private readonly IFileTransferService _fileTransferService;
     private readonly IManifestRepository _manifestRepository;
+    private readonly BackupStore _store;
     private readonly ILogger<BackupEngine> _logger;
     private readonly Func<string, long?> _getFreeSpace;
     private readonly ManualResetEventSlim _pauseEvent = new(initialState: true);
@@ -37,8 +38,9 @@ public sealed class BackupEngine : IBackupEngine
         IMediaScanner mediaScanner,
         IFileTransferService fileTransferService,
         IManifestRepository manifestRepository,
+        BackupStore store,
         ILogger<BackupEngine> logger)
-        : this(mediaScanner, fileTransferService, manifestRepository, logger, GetFreeSpace)
+        : this(mediaScanner, fileTransferService, manifestRepository, store, logger, GetFreeSpace)
     {
     }
 
@@ -46,12 +48,14 @@ public sealed class BackupEngine : IBackupEngine
         IMediaScanner mediaScanner,
         IFileTransferService fileTransferService,
         IManifestRepository manifestRepository,
+        BackupStore store,
         ILogger<BackupEngine> logger,
         Func<string, long?> getFreeSpace)
     {
         _mediaScanner = mediaScanner ?? throw new ArgumentNullException(nameof(mediaScanner));
         _fileTransferService = fileTransferService ?? throw new ArgumentNullException(nameof(fileTransferService));
         _manifestRepository = manifestRepository ?? throw new ArgumentNullException(nameof(manifestRepository));
+        _store = store ?? throw new ArgumentNullException(nameof(store));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _getFreeSpace = getFreeSpace;
     }
@@ -97,8 +101,14 @@ public sealed class BackupEngine : IBackupEngine
         try
         {
             var items = new List<PreviewItem>();
+            var seen = new HashSet<object>();
             await foreach (var file in _mediaScanner.ScanMediaFilesAsync(device, token))
             {
+                if (!seen.Add(file.Identity))
+                {
+                    continue;
+                }
+
                 bool saved = await _manifestRepository.IsFileBackedUpAsync(device.Udid, file);
                 items.Add(new PreviewItem(file, saved));
                 if (items.Count % 25 == 0)
@@ -149,8 +159,8 @@ public sealed class BackupEngine : IBackupEngine
             session.CompletedAt = DateTime.UtcNow;
             await _manifestRepository.CompleteSessionAsync(session);
             _logger.LogInformation(
-                "Backup session {SessionId} ended as {Status}: {New} new, {Skipped} skipped, {Failed} failed.",
-                session.Id, session.Status, session.NewFiles, session.SkippedFiles, session.FailedFiles);
+                "Backup session {SessionId} ended as {Status}: {New} new ({Replaced} replaced), {Skipped} skipped ({Identical} identical), {Failed} failed.",
+                session.Id, session.Status, session.NewFiles, session.ReplacedFiles, session.SkippedFiles, session.IdenticalFiles, session.FailedFiles);
         }
         catch (Exception ex)
         {
@@ -216,32 +226,6 @@ public sealed class BackupEngine : IBackupEngine
                 _engineCts?.Cancel();
             }
         }
-    }
-
-    /// <summary>
-    /// Returns a path that does not exist yet, adding -1, -2, and so on when needed.
-    /// </summary>
-    public static string ResolveAvailableDestinationPath(string destinationPath)
-    {
-        ArgumentException.ThrowIfNullOrWhiteSpace(destinationPath);
-        if (!File.Exists(destinationPath))
-        {
-            return destinationPath;
-        }
-
-        string directory = Path.GetDirectoryName(destinationPath) ?? string.Empty;
-        string baseName = Path.GetFileNameWithoutExtension(destinationPath);
-        string extension = Path.GetExtension(destinationPath);
-        for (int suffix = 1; suffix < int.MaxValue; suffix++)
-        {
-            string candidate = Path.Combine(directory, $"{baseName}-{suffix}{extension}");
-            if (!File.Exists(candidate))
-            {
-                return candidate;
-            }
-        }
-
-        throw new IOException($"Could not find an available destination name for '{destinationPath}'.");
     }
 
     /// <summary>
@@ -341,17 +325,27 @@ public sealed class BackupEngine : IBackupEngine
             }
         }
 
-        long totalBytes = pending.Sum(file => file.FileSize);
+        long totalBytes = pending.DistinctBy(file => file.Identity).Sum(file => file.FileSize);
         EnsureSpace(settings.DestinationPath, totalBytes);
 
         var speed = new SpeedMeter();
         long finishedBytes = 0;
+        var saved = new HashSet<object>();
         ReportCopy(string.Empty, finishedBytes, force: true);
 
         foreach (var file in pending)
         {
             WaitWhilePaused(token);
             token.ThrowIfCancellationRequested();
+
+            // The device can list one photo in two folders. The second listing matters only when the first failed.
+            if (saved.Contains(file.Identity))
+            {
+                session.SkippedFiles++;
+                session.IdenticalFiles++;
+                continue;
+            }
+
             ReportCopy(file.FileName, finishedBytes, force: true);
 
             long previous = 0;
@@ -369,6 +363,10 @@ public sealed class BackupEngine : IBackupEngine
                 _logger.LogWarning("Could not copy {File}: {Error}", file.FileName, error);
                 await _manifestRepository.RecordFailureAsync(new SessionFailure(session.Id, file, error));
                 EnsureDestinationStillWorks(settings.DestinationPath, file.FileSize);
+            }
+            else
+            {
+                saved.Add(file.Identity);
             }
 
             finishedBytes += file.FileSize;
@@ -395,7 +393,7 @@ public sealed class BackupEngine : IBackupEngine
     }
 
     /// <summary>
-    /// Copies and records one file. Returns the reason when it could not be copied.
+    /// Copies one file under a temporary name and stores it. Returns the reason when it could not be copied.
     /// </summary>
     private async Task<string?> CopyFileAsync(
         DeviceInfo device,
@@ -405,14 +403,15 @@ public sealed class BackupEngine : IBackupEngine
         IProgress<long> progress,
         CancellationToken token)
     {
-        string? copiedPath = null;
+        string? received = null;
         try
         {
             var rules = settings.Rules;
-            string destination = ResolveAvailableDestinationPath(
-                PathPattern.Build(settings.DestinationPath, rules.EffectiveFolderPattern, rules.FileNamePattern, device.Name, file));
+            string destination = PathPattern.Build(
+                settings.DestinationPath, rules.EffectiveFolderPattern, rules.FileNamePattern, device.Name, file);
+            received = BackupStore.GetReceivePath(destination);
 
-            var result = await _fileTransferService.TransferFileAsync(device.Udid, file.SourcePath, destination, progress, token);
+            var result = await _fileTransferService.TransferFileAsync(device.Udid, file.SourcePath, received, progress, token);
             if (result.DeviceLost)
             {
                 throw new DeviceMediaAccessException("The iPhone was disconnected. Reconnect it and start again to copy the remaining files.");
@@ -423,54 +422,45 @@ public sealed class BackupEngine : IBackupEngine
                 return result.ErrorMessage ?? "The file could not be read from the device.";
             }
 
-            copiedPath = destination;
             if (result.BytesTransferred == 0 && file.FileSize > 0)
             {
-                DeleteOwnCopy(copiedPath);
                 return "The device returned an empty file. The original may still be in iCloud.";
             }
 
-            string? hash = rules.VerifyIntegrity ? await ComputeFileHashAsync(destination, token) : null;
             if (rules.KeepOriginalDates && file.HasKnownDate)
             {
-                ApplyDates(destination, file);
+                ApplyDates(received, file);
             }
 
-            await _manifestRepository.RecordBackupAsync(new BackupFileRecord
+            var record = new BackupFileRecord
             {
                 DeviceUdid = device.Udid,
                 SourcePath = file.SourcePath,
-                DestPath = destination,
                 FileName = file.FileName,
                 FileSize = result.BytesTransferred,
                 SourceSize = file.FileSize,
                 CreationDate = file.CreationDate,
                 ModificationDate = file.ModificationDate,
-                Sha256Hash = hash,
                 MediaType = file.MediaType,
                 BackupDate = DateTime.UtcNow,
                 Status = BackupStatus.Complete,
                 SessionId = session.Id
-            });
-
-            session.NewFiles++;
-            session.TotalBytes += result.BytesTransferred;
+            };
+            var outcome = await _store.SaveAsync(received, destination, record, rules.VerifyIntegrity, token);
+            session.Count(outcome, record.FileSize);
             return null;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
         {
-            // The copy is not on record, so keeping it would create a duplicate next time.
-            if (copiedPath != null)
+            return ex.Message;
+        }
+        finally
+        {
+            // Only a file that was not stored still has its temporary name.
+            if (File.Exists(received))
             {
-                DeleteOwnCopy(copiedPath);
+                DeleteReceivedFile(received);
             }
-
-            if (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
-            {
-                return ex.Message;
-            }
-
-            throw;
         }
     }
 
@@ -542,7 +532,7 @@ public sealed class BackupEngine : IBackupEngine
         }
     }
 
-    private void DeleteOwnCopy(string path)
+    private void DeleteReceivedFile(string path)
     {
         try
         {

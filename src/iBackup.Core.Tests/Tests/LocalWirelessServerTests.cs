@@ -24,7 +24,7 @@ public sealed class LocalWirelessServerTests : IAsyncLifetime
     public async Task InitializeAsync()
     {
         await _database.Repository.InitializeAsync();
-        _server = new LocalWirelessServer(_database.Repository, NullLogger<LocalWirelessServer>.Instance);
+        _server = new LocalWirelessServer(_database.Repository, _database.Store, NullLogger<LocalWirelessServer>.Instance);
         await _server.StartAsync(new WirelessOptions(Destination, new BackupRules(), Port: 0, Pin: "246810", LoopbackOnly: true));
         _http.BaseAddress = new Uri(_server.Url);
         _http.DefaultRequestHeaders.UserAgent.ParseAdd("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)");
@@ -166,7 +166,7 @@ public sealed class LocalWirelessServerTests : IAsyncLifetime
     [Fact]
     public async Task PortInUse_IsReportedClearly()
     {
-        await using var other = new LocalWirelessServer(_database.Repository, NullLogger<LocalWirelessServer>.Instance);
+        await using var other = new LocalWirelessServer(_database.Repository, _database.Store, NullLogger<LocalWirelessServer>.Instance);
         int port = new Uri(_server.Url).Port;
 
         var act = () => other.StartAsync(new WirelessOptions(Destination, new BackupRules(), port, LoopbackOnly: true));

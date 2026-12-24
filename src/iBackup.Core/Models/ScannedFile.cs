@@ -20,7 +20,7 @@ public record ScannedFile(
     /// <summary>
     /// Gets a value indicating whether the device reported a usable capture date.
     /// </summary>
-    public bool HasKnownDate => CreationDate.Year > 1980;
+    public bool HasKnownDate => IsKnownDate(CreationDate);
 
     /// <summary>
     /// Gets a value indicating whether this is the motion clip that belongs to a Live Photo.
@@ -32,4 +32,14 @@ public record ScannedFile(
     /// Gets a fast unique fingerprint string composed of file name, size, and creation timestamp for deduplication.
     /// </summary>
     public string Fingerprint => $"{FileName}_{FileSize}_{CreationDate:yyyyMMddHHmmss}";
+
+    /// <summary>
+    /// Gets what tells this file apart from the others in one scan. A device can list the same photo in two folders.
+    /// </summary>
+    internal object Identity => HasKnownDate ? (FileName, FileSize, CreationDate) : SourcePath;
+
+    /// <summary>
+    /// Returns whether a date is a real capture date. Dates up to 1980 are what devices report instead of "unknown".
+    /// </summary>
+    internal static bool IsKnownDate(DateTime date) => date.Year > 1980;
 }
