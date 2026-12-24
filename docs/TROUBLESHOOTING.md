@@ -34,7 +34,7 @@ iBackup checks the folder before it reads the phone.
 3. If a VPN is on, turn it off on both devices.
 4. If the port is taken, choose another one in **Settings**, **Wi-Fi**.
 
-After several wrong PINs, a phone has to wait five minutes.
+After five wrong PINs, a phone has to wait five minutes. After 25 in total, no PIN is accepted until you turn Wi-Fi backup off and on again. The QR code always works.
 
 ## A scheduled backup did not run
 

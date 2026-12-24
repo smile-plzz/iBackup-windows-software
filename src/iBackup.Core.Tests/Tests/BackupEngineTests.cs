@@ -1019,6 +1019,25 @@ public sealed class BackupEngineTests : IAsyncLifetime
         (await File.ReadAllBytesAsync((await RecordsAsync())[0].DestPath)).Should().Equal(SampleFiles.Jpeg);
     }
 
+    [Theory]
+    [InlineData("INSERT ON backed_up_files WHEN NEW.source_size < 0")]
+    [InlineData("DELETE ON backed_up_files")]
+    public async Task StoppingInTheMiddleOfARepair_LeavesTheCompleteCopyOnRecord(string stopBefore)
+    {
+        // The good file has the same listed size as the bad one, so both use the same record.
+        _phone.Add("IMG_0001.JPG", SampleFiles.Jpeg);
+        await RecordOldCopyAsync("IMG_0001.JPG", SampleFiles.Jpeg[..100], listedSize: SampleFiles.Jpeg.Length);
+        await ExecuteAsync($"CREATE TRIGGER stop BEFORE {stopBefore} BEGIN SELECT RAISE(ABORT, 'stopped'); END;");
+
+        await FluentActions.Awaiting(BackUpAsync).Should().ThrowAsync<SqliteException>();
+
+        (await RecordsAsync()).Should().Contain(record => File.Exists(record.DestPath) && new FileInfo(record.DestPath).Length == SampleFiles.Jpeg.Length);
+        await ExecuteAsync("DROP TRIGGER stop;");
+        await BackUpAsync();
+        (await BackUpAsync()).SkippedFiles.Should().Be(1);
+        SavedFiles().Should().ContainSingle();
+    }
+
     [Fact]
     public async Task ConvertedCopyFromAnOlderRelease_IsCheckedOnce_AndNotCopiedAgain()
     {
