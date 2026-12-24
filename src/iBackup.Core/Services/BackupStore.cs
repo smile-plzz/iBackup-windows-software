@@ -99,6 +99,22 @@ public sealed class BackupStore(IManifestRepository repository, IRecycleBin recy
     }
 
     /// <summary>
+    /// Runs work that changes saved files or their records while no received file is being stored.
+    /// </summary>
+    internal async Task<T> RunAloneAsync<T>(Func<Task<T>> work, CancellationToken ct)
+    {
+        await _gate.WaitAsync(ct);
+        try
+        {
+            return await work();
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
+    /// <summary>
     /// Finds a saved file with the same content: one on record, or one that already has the wanted name, which happens
     /// when the database was lost. The files themselves are compared, because a copy may have been edited since.
     /// </summary>
@@ -250,7 +266,10 @@ public sealed class BackupStore(IManifestRepository repository, IRecycleBin recy
         SessionId = record.SessionId
     };
 
-    private static string MoveToFreeName(string received, string destination)
+    /// <summary>
+    /// Moves a complete file to the wanted name, or to the next free one. It never overwrites a file.
+    /// </summary>
+    internal static string MoveToFreeName(string received, string destination)
     {
         while (true)
         {
@@ -270,7 +289,7 @@ public sealed class BackupStore(IManifestRepository repository, IRecycleBin recy
     /// <summary>
     /// Lists the wanted name, then the same name with -1, -2, and so on.
     /// </summary>
-    private static IEnumerable<string> NumberedNames(string destination)
+    internal static IEnumerable<string> NumberedNames(string destination)
     {
         yield return destination;
         string stem = Path.Combine(Path.GetDirectoryName(destination) ?? string.Empty, Path.GetFileNameWithoutExtension(destination));
