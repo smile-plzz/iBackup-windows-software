@@ -51,7 +51,7 @@ iBackup must be running, in a window or in the notification area, and the phone 
 
 ## Going back to an older version
 
-Before converting its database, iBackup saves a copy as `manifest.db.before-v3-from-v0.bak` in `%LOCALAPPDATA%\iBackup`. To go back, quit iBackup and rename that copy to `manifest.db`.
+Before converting its database, iBackup saves a copy in `%LOCALAPPDATA%\iBackup`, such as `manifest.db.before-v6-from-v3.bak`. To go back, quit iBackup, move `manifest.db` (and `manifest.db-wal` and `manifest.db-shm`, if they exist) somewhere else, and rename the copy to `manifest.db`. Files backed up since then stay in the backup folder, but the older version does not know about them.
 
 ## Diagnostic logs
 
