@@ -11,6 +11,9 @@ public static class Format
     /// <summary>Formats a size, such as 3.4 GB.</summary>
     public static string Size(long bytes) => MediaTypeHelper.FormatFileSize(bytes);
 
+    /// <summary>Describes a list row for screen readers.</summary>
+    public static string Row(string name, long bytes) => $"{name}, {Size(bytes)}";
+
     /// <summary>Formats a count with the right noun.</summary>
     public static string Count(int value, string one, string many) => $"{value:N0} {(value == 1 ? one : many)}";
 

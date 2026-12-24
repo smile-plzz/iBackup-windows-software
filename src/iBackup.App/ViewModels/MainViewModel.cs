@@ -409,7 +409,7 @@ public sealed partial class MainViewModel : ObservableObject
         string unreachable = session.UnreachableFiles == 0
             ? string.Empty
             : $" {Format.Count(session.UnreachableFiles, "file was backed up before, but its copy", "files were backed up before, but their copies")} cannot be " +
-              "reached now. If they are on another drive, connect it. Otherwise, use Library > Manage > Verify backup.";
+              $"reached now. If {(session.UnreachableFiles == 1 ? "it is" : "they are")} on another drive, connect it. Otherwise, use Library > Manage > Verify backup.";
         if (session.FailedFiles > 0)
         {
             string text = $"{Format.Files(session.FailedFiles)} could not be copied. {Format.Files(session.NewFiles)} copied.{unreachable}";

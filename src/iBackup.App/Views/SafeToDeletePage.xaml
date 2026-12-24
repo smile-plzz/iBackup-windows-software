@@ -52,7 +52,7 @@
         </ListView.Header>
         <ListView.ItemTemplate>
             <DataTemplate x:DataType="vm:SafeToDeleteRow">
-                <Grid ColumnSpacing="16" Padding="0,6">
+                <Grid ColumnSpacing="16" Padding="0,6" AutomationProperties.Name="{x:Bind AccessibleName}">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />

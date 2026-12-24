@@ -49,7 +49,7 @@
             </ListView.Header>
             <ListView.ItemTemplate>
                 <DataTemplate x:DataType="vm:DuplicateGroupItem">
-                    <Border Style="{StaticResource SurfaceCardStyle}">
+                    <Border Style="{StaticResource SurfaceCardStyle}" AutomationProperties.Name="{x:Bind Title}">
                         <StackPanel Spacing="8">
                             <CheckBox IsChecked="{x:Bind IsSelected, Mode=TwoWay}" Content="{x:Bind Title}" />
                             <TextBlock Text="Keep" Style="{StaticResource CaptionStyle}" Margin="28,0,0,0" />

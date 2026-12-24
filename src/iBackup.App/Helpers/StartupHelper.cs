@@ -38,6 +38,18 @@ public static class StartupHelper
     }
 
     /// <summary>
+    /// Points an existing startup entry to this copy of the app. Updating from a ZIP moves the app, and the entry would
+    /// otherwise start nothing, or an older version. Does nothing when the user has not turned the setting on.
+    /// </summary>
+    public static void RepairStartup()
+    {
+        if (IsStartupEnabled())
+        {
+            SetStartupEnabled(true);
+        }
+    }
+
+    /// <summary>
     /// Sets whether the application should start automatically when the user signs into Windows.
     /// </summary>
     /// <param name="enabled">True to enable auto-start; false to disable.</param>

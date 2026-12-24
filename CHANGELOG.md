@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Files are written to the drive completely before they are recorded.
 - A phone that disconnects during a scan is reported as disconnected.
 - Large requests from an unpaired device could use up the PC's memory.
+- Start with Windows stopped working after the app was moved, for example by an update. Opening the new copy now corrects it.
+- Screen readers get proper names for the rows of file lists.
 
 ## [0.3.0] - 2026-12-23
 

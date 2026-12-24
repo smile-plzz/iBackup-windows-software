@@ -30,7 +30,7 @@ const iBackup = (() => {
         const response = await fetch('/api/pair', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ pin: $('pin').value.trim() })
+          body: JSON.stringify({ pin: $('pin').value.replace(/\s/g, '') })
         });
         const body = await response.json();
         if (!response.ok) throw new Error(body.error);

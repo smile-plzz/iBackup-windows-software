@@ -118,6 +118,14 @@ public partial class App : Application
         var dispatcher = DispatcherQueue.GetForCurrentThread();
         _instance.OnSignal(() => dispatcher.TryEnqueue(() => WindowHelper.ShowWindow(MainWindow)));
 
+#if !DEBUG
+        // A copy that runs on test data must not become the one that Windows starts.
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(AppPaths.DataDirectoryVariable)))
+        {
+            StartupHelper.RepairStartup();
+        }
+#endif
+
         await StartServicesAsync();
         Log.Information("iBackup started (hidden: {Hidden}).", startHidden);
     }

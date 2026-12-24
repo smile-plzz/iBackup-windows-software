@@ -246,12 +246,14 @@ public sealed partial class MainWindow : Window
     {
         // There is no focus yet while the window is being created.
         var focused = Root.XamlRoot is { } root ? FocusManager.GetFocusedElement(root) as DependencyObject : null;
-        while (focused != null && focused != ContentFrame)
+        bool hasFocus = focused != null;
+        while (focused != null && focused != ContentFrame && focused != Root)
         {
             focused = VisualTreeHelper.GetParent(focused);
         }
 
-        _moveFocus = focused != null;
+        // A menu of the page is a popup outside the window's own tree, so its parents lead neither to the page nor to Root.
+        _moveFocus = hasFocus && focused != Root;
     }
 
     private void ContentFrame_Navigated(object sender, NavigationEventArgs e)

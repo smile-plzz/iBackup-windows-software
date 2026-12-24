@@ -35,6 +35,9 @@ public sealed record PreviewRow(ScannedFile File)
 
     /// <summary>Gets the size.</summary>
     public string Size => Format.Size(File.FileSize);
+
+    /// <summary>Gets the text for screen readers.</summary>
+    public string AccessibleName => $"{File.FileName}, {Details}, {Size}";
 }
 
 /// <summary>

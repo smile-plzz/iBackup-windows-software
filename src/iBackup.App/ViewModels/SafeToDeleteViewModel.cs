@@ -22,6 +22,9 @@ public sealed record SafeToDeleteRow(SafeToDeleteItem Item)
 
     /// <summary>Gets where the copy is, or why the file is left out.</summary>
     public string Details => Item.IsSafe ? Item.Copy!.DestPath : SafeToDeleteViewModel.Describe(Item);
+
+    /// <summary>Gets the text for screen readers.</summary>
+    public string AccessibleName => $"{Name}, {Date}, {Size}, {Details}";
 }
 
 /// <summary>
