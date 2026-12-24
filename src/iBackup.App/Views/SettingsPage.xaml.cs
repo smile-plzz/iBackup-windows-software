@@ -221,7 +221,10 @@ public sealed partial class SettingsPage : Page, ISearchablePage
         try
         {
             await ViewModel.ImportAsync(await File.ReadAllTextAsync(path));
-            App.MainWindow?.NavigateTo("settings");
+            if (App.MainWindow is { } window)
+            {
+                await window.NavigateToAsync("settings");
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FormatException)
         {
@@ -242,7 +245,7 @@ public sealed partial class SettingsPage : Page, ISearchablePage
         if (App.MainWindow is { } window && await window.ShowDialogAsync(dialog) == ContentDialogResult.Primary)
         {
             await ViewModel.ResetAsync();
-            window.NavigateTo("settings");
+            await window.NavigateToAsync("settings");
         }
     }
 

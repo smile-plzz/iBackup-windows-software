@@ -9,7 +9,7 @@ using Microsoft.UI.Xaml.Navigation;
 /// <summary>
 /// Lists identical files, and recycles the ones the user does not want to keep.
 /// </summary>
-public sealed partial class DuplicatesPage : Page
+public sealed partial class DuplicatesPage : Page, IWorkingPage
 {
     /// <summary>Initializes a new instance of the <see cref="DuplicatesPage"/> class.</summary>
     public DuplicatesPage()
@@ -20,6 +20,14 @@ public sealed partial class DuplicatesPage : Page
 
     /// <summary>Gets the page state.</summary>
     public DuplicatesViewModel ViewModel { get; }
+
+    /// <inheritdoc/>
+    public (string Title, string Text)? LeaveQuestion => ViewModel switch
+    {
+        { IsRemoving: true } => ("Stop moving files?", "Files already moved stay in the Recycle Bin. The others stay in your backup."),
+        { IsBusy: true } => ("Stop looking for duplicates?", "The search starts from the beginning the next time you open this page."),
+        _ => null
+    };
 
     /// <inheritdoc/>
     protected override async void OnNavigatedTo(NavigationEventArgs e) => await ViewModel.FindAsync();

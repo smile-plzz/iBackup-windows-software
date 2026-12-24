@@ -8,7 +8,7 @@ using Microsoft.UI.Xaml.Navigation;
 /// <summary>
 /// Scans the device and lets the user choose what to copy.
 /// </summary>
-public sealed partial class PreviewPage : Page
+public sealed partial class PreviewPage : Page, IWorkingPage
 {
     /// <summary>Initializes a new instance of the <see cref="PreviewPage"/> class.</summary>
     public PreviewPage()
@@ -21,6 +21,11 @@ public sealed partial class PreviewPage : Page
     public PreviewViewModel ViewModel { get; }
 
     /// <inheritdoc/>
+    public (string Title, string Text)? LeaveQuestion => ViewModel.IsScanning
+        ? ("Stop looking for photos and videos?", "Nothing is copied yet. The search starts again the next time you open this page.")
+        : null;
+
+    /// <inheritdoc/>
     protected override async void OnNavigatedTo(NavigationEventArgs e) => await ViewModel.ScanAsync();
 
     /// <inheritdoc/>
@@ -29,6 +34,6 @@ public sealed partial class PreviewPage : Page
     private void Copy_Click(object sender, RoutedEventArgs e)
     {
         _ = ViewModel.CopyAsync();
-        App.MainWindow?.NavigateTo("home");
+        App.MainWindow?.NavigateToAsync("home");
     }
 }

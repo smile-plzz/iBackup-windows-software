@@ -34,9 +34,9 @@ public sealed partial class SendItem(OutgoingFile file) : ObservableObject
     /// <summary>Gets how far the file got, or an empty text when a problem is shown instead.</summary>
     public string Status => Problem.Length > 0 ? string.Empty : File.State switch
     {
-        OutgoingState.Opened => "Opened on the phone",
-        OutgoingState.Downloaded => "Downloaded to the phone",
-        _ => "Waiting for the phone"
+        OutgoingState.Opened => "Opened on the iPhone",
+        OutgoingState.Downloaded => "Downloaded to the iPhone",
+        _ => "Waiting for the iPhone"
     };
 
     /// <summary>Gets the name of the remove button for screen readers.</summary>
@@ -82,9 +82,6 @@ public sealed partial class SendViewModel : ObservableObject
     private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
 
     [ObservableProperty]
-    private BitmapImage? _qrCode;
-
-    [ObservableProperty]
     private bool _isAdding;
 
     [ObservableProperty]
@@ -97,12 +94,10 @@ public sealed partial class SendViewModel : ObservableObject
     {
         _server = server;
         Wireless = wireless;
-        _server.StateChanged += (_, _) => _dispatcher.TryEnqueue(RefreshCode);
         _server.Outgoing.StateChanged += (_, file) => _dispatcher.TryEnqueue(() => OnStateChanged(file));
-        RefreshCode();
     }
 
-    /// <summary>Gets the state of the Wi-Fi server, shared with the Wi-Fi page.</summary>
+    /// <summary>Gets the state of the Wi-Fi server, which also holds the direction.</summary>
     public WirelessViewModel Wireless { get; }
 
     /// <summary>Gets the queue.</summary>
@@ -110,9 +105,6 @@ public sealed partial class SendViewModel : ObservableObject
 
     /// <summary>Gets a value indicating whether the queue has files.</summary>
     public bool HasItems => Items.Count > 0;
-
-    /// <summary>Gets the address to type on the phone.</summary>
-    public string Url => _server.ReceiveUrl;
 
     /// <summary>Gets the totals.</summary>
     public string Summary
@@ -164,13 +156,33 @@ public sealed partial class SendViewModel : ObservableObject
         }
     }
 
-    /// <summary>Adds what was dropped on a page.</summary>
+    /// <summary>Adds what was dropped or pasted.</summary>
     public async Task AddAsync(DataPackageView data)
     {
-        if (data.Contains(StandardDataFormats.StorageItems))
+        if (!data.Contains(StandardDataFormats.StorageItems))
         {
-            await AddAsync((await data.GetStorageItemsAsync()).Select(item => item.Path));
+            Message = "There are no copied files to paste. Copy photos or videos in File Explorer first.";
+            return;
         }
+
+        List<string> paths = [];
+        try
+        {
+            paths = (await data.GetStorageItemsAsync()).Select(item => item.Path).Where(path => path.Length > 0).ToList();
+        }
+        catch (Exception ex)
+        {
+            Serilog.Log.Warning(ex, "Windows did not hand over dropped or pasted files.");
+        }
+
+        // Items inside a ZIP file or on a phone have no path that iBackup could read later.
+        if (paths.Count == 0)
+        {
+            Message = "These files cannot be sent from where they are. Copy them to a folder on this PC first.";
+            return;
+        }
+
+        await AddAsync(paths);
     }
 
     /// <summary>Takes a file off the list. The file itself stays.</summary>
@@ -225,11 +237,5 @@ public sealed partial class SendViewModel : ObservableObject
             _ = item.CheckAsync();
             OnPropertyChanged(nameof(Summary));
         }
-    }
-
-    private async void RefreshCode()
-    {
-        OnPropertyChanged(nameof(Url));
-        QrCode = _server.IsRunning ? await Picture.FromBytesAsync(_server.CreateQrCode(forReceiving: true)) : null;
     }
 }

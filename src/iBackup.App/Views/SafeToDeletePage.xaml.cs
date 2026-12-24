@@ -9,7 +9,7 @@ using Microsoft.UI.Xaml.Navigation;
 /// <summary>
 /// Shows which files on the phone have a checked copy on the PC. It has no way to delete anything.
 /// </summary>
-public sealed partial class SafeToDeletePage : Page
+public sealed partial class SafeToDeletePage : Page, IWorkingPage
 {
     /// <summary>Initializes a new instance of the <see cref="SafeToDeletePage"/> class.</summary>
     public SafeToDeletePage()
@@ -20,6 +20,11 @@ public sealed partial class SafeToDeletePage : Page
 
     /// <summary>Gets the page state.</summary>
     public SafeToDeleteViewModel ViewModel { get; }
+
+    /// <inheritdoc/>
+    public (string Title, string Text)? LeaveQuestion => ViewModel.IsBusy
+        ? ("Stop the report?", "The report starts from the beginning the next time you open this page.")
+        : null;
 
     /// <inheritdoc/>
     protected override async void OnNavigatedTo(NavigationEventArgs e) => await ViewModel.RunAsync();

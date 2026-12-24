@@ -108,6 +108,9 @@ public sealed partial class DuplicatesViewModel(DuplicateFinder finder) : Observ
     /// <summary>Gets a value indicating whether anything is chosen.</summary>
     public bool CanRemove => !IsBusy && SelectedFiles > 0;
 
+    /// <summary>Gets a value indicating whether files are on their way to the Recycle Bin.</summary>
+    public bool IsRemoving { get; private set; }
+
     /// <summary>Gets a value indicating whether there are groups to choose from.</summary>
     public bool HasGroups => Groups.Count > 0;
 
@@ -172,7 +175,7 @@ public sealed partial class DuplicatesViewModel(DuplicateFinder finder) : Observ
         var selected = Groups.Where(group => group.IsSelected && group.KeptPath != null).Select(group => (group.Group, Keep: group.KeptPath!)).ToList();
         int recycled = 0;
         var kept = new List<string>();
-        IsBusy = true;
+        IsBusy = IsRemoving = true;
         try
         {
             for (int i = 0; i < selected.Count && !_cancellation.IsCancellationRequested; i++)
@@ -196,7 +199,7 @@ public sealed partial class DuplicatesViewModel(DuplicateFinder finder) : Observ
         }
         finally
         {
-            IsBusy = false;
+            IsBusy = IsRemoving = false;
         }
 
         ResultTitle = $"{Format.Files(recycled)} moved to the Recycle Bin";

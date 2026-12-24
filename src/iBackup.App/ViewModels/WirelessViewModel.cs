@@ -19,7 +19,7 @@ using Windows.ApplicationModel.DataTransfer;
 public sealed record WirelessActivity(string FileName, string Text, string Glyph);
 
 /// <summary>
-/// Wi-Fi page state. One instance is shared, so activity survives navigation.
+/// State of the Wi-Fi server for the Transfer page. One instance is shared, so the direction and the activity survive navigation.
 /// </summary>
 public sealed partial class WirelessViewModel : ObservableObject
 {
@@ -28,6 +28,10 @@ public sealed partial class WirelessViewModel : ObservableObject
     private readonly ILocalWirelessServer _server;
     private readonly ISettingsStore _settings;
     private readonly DispatcherQueue _dispatcher = DispatcherQueue.GetForCurrentThread();
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(Intro), nameof(OffText), nameof(ScanText), nameof(QrCodeName), nameof(Url), nameof(Note))]
+    private bool _isSending;
 
     [ObservableProperty]
     private BitmapImage? _qrCode;
@@ -80,18 +84,35 @@ public sealed partial class WirelessViewModel : ObservableObject
     /// <summary>Gets a value indicating whether phones can connect.</summary>
     public bool IsRunning => _server.IsRunning;
 
+    /// <summary>Gets what the chosen direction does.</summary>
+    public string Intro => IsSending
+        ? "Add photos and videos here, then save them on your iPhone. Your files are not moved or changed."
+        : "Back up photos and videos from your iPhone's browser. No cable and no app needed.";
+
+    /// <summary>Gets how to begin while Wi-Fi transfer is off.</summary>
+    public string OffText => (IsSending ? "It turns on when you add files." : "Turn it on, then scan the code with your iPhone.")
+        + " The first time, Windows may ask for network access. Allow it on private networks.";
+
+    /// <summary>Gets what happens after scanning the code.</summary>
+    public string ScanText => "Your iPhone must be on the same Wi-Fi as this PC. " + (IsSending
+        ? "The page lists your files and explains how to save each one. New files appear there by themselves."
+        : "Then choose what to send. The code pairs your iPhone without the PIN.");
+
+    /// <summary>Gets the name of the code for screen readers.</summary>
+    public string QrCodeName => IsSending ? "QR code that opens your files on the iPhone" : "QR code that opens the backup page on the iPhone";
+
     /// <summary>Gets the address to type on the phone.</summary>
-    public string Url => _server.Url;
+    public string Url => IsSending ? _server.ReceiveUrl : _server.Url;
 
     /// <summary>Gets the PIN, split in two for reading.</summary>
     public string Pin => _server.Pin.Length == 6 ? $"{_server.Pin[..3]} {_server.Pin[3..]}" : _server.Pin;
 
-    /// <summary>Gets the button text.</summary>
-    public string ToggleText => IsRunning ? "Stop" : "Turn on Wi-Fi backup";
+    /// <summary>Gets the PIN for screen readers.</summary>
+    public string PinName => $"PIN {Pin}";
 
     /// <summary>Gets where files arrive, and how they travel.</summary>
-    public string DestinationNote =>
-        $"Files are saved in {_settings.Preferences.DestinationPath}. They travel unencrypted inside your own network, so avoid public Wi-Fi.";
+    public string Note => (IsSending ? "Files" : $"Files are saved in {_settings.Preferences.DestinationPath}. They")
+        + " travel unencrypted inside your own network, so avoid public Wi-Fi.";
 
     /// <summary>Gets or sets a value indicating whether the phone may save many files at once. Applies right away.</summary>
     public bool OneTap
@@ -187,18 +208,25 @@ public sealed partial class WirelessViewModel : ObservableObject
         CopyText = "Copy address";
     }
 
-    private async void Refresh()
+    private void Refresh()
     {
         CurrentFile = string.Empty;
         PairedDevice = string.Empty;
         OnPropertyChanged(string.Empty);
-        if (!IsRunning)
-        {
-            QrCode = null;
-            return;
-        }
+        RefreshCode();
+    }
 
-        QrCode = await Picture.FromBytesAsync(_server.CreateQrCode());
+    partial void OnIsSendingChanged(bool value) => RefreshCode();
+
+    private async void RefreshCode()
+    {
+        // A code for the other direction must not stay visible while the new one is drawn.
+        QrCode = null;
+        bool isSending = IsSending;
+        if (IsRunning && await Picture.FromBytesAsync(_server.CreateQrCode(isSending)) is { } code && isSending == IsSending && IsRunning)
+        {
+            QrCode = code;
+        }
     }
 
     private void AddActivity(WirelessResult result)

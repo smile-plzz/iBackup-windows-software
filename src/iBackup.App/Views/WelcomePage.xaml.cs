@@ -37,6 +37,9 @@ public sealed partial class WelcomePage : Page
     private async void Finish_Click(object sender, RoutedEventArgs e)
     {
         await App.GetService<ISettingsStore>().UpdateAsync(preferences => preferences.FirstRunCompleted = true);
-        App.MainWindow?.NavigateTo("home");
+        if (App.MainWindow is { } window)
+        {
+            await window.NavigateToAsync("home");
+        }
     }
 }

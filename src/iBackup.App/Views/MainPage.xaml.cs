@@ -43,9 +43,11 @@ public sealed partial class MainPage : Page
 
     private void Preview_Click(object sender, RoutedEventArgs e) => App.MainWindow?.Open(typeof(PreviewPage));
 
-    private void Wireless_Click(object sender, RoutedEventArgs e) => App.MainWindow?.NavigateTo("wireless");
+    private void Wireless_Click(object sender, RoutedEventArgs e) => App.MainWindow?.OpenTransferAsync(isSending: false);
 
-    private void Schedule_Click(object sender, RoutedEventArgs e) => App.MainWindow?.NavigateTo("settings", "schedule");
+    private void Send_Click(object sender, RoutedEventArgs e) => App.MainWindow?.OpenTransferAsync(isSending: true);
+
+    private void Schedule_Click(object sender, RoutedEventArgs e) => App.MainWindow?.NavigateToAsync("settings", "schedule");
 
     private void SeeDetails_Click(object sender, RoutedEventArgs e)
     {
