@@ -132,7 +132,7 @@ public partial class App : Application
         {
             Log.Error(ex, "Device monitoring could not start.");
             GetService<MainViewModel>().ShowMessage(
-                "iBackup cannot detect devices", "Restart iBackup. If this continues, restart Windows.", InfoBarSeverity.Error);
+                "iBackup cannot detect your iPhone", "Restart iBackup. If this continues, restart Windows.", InfoBarSeverity.Error);
         }
 
         // The view model comes first, so it also hears about an update that continues right away.

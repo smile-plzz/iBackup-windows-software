@@ -29,7 +29,12 @@
 
                 <Border Style="{StaticResource SurfaceCardStyle}" Visibility="{x:Bind h:Show.If(ViewModel.HasFailures), Mode=OneWay}">
                     <StackPanel Spacing="10">
+                        <!-- The button comes first, because the list can be long. -->
                         <TextBlock Text="Files that were not copied" Style="{StaticResource SectionTitleStyle}" />
+                        <Button Content="Try these files again" Click="Retry_Click" Style="{StaticResource PrimaryActionStyle}"
+                                IsEnabled="{x:Bind ViewModel.CanRetry, Mode=OneWay}" />
+                        <TextBlock Text="{x:Bind ViewModel.RetryHint, Mode=OneWay}" Style="{StaticResource CaptionStyle}"
+                                   Visibility="{x:Bind h:Show.IfText(ViewModel.RetryHint), Mode=OneWay}" />
                         <ItemsRepeater ItemsSource="{x:Bind ViewModel.Failures, Mode=OneWay}">
                             <ItemsRepeater.ItemTemplate>
                                 <DataTemplate x:DataType="core:SessionFailure">
@@ -40,11 +45,6 @@
                                 </DataTemplate>
                             </ItemsRepeater.ItemTemplate>
                         </ItemsRepeater>
-                        <StackPanel Orientation="Horizontal" Spacing="12">
-                            <Button Content="Try these files again" Click="Retry_Click" Style="{StaticResource PrimaryActionStyle}"
-                                    IsEnabled="{x:Bind ViewModel.CanRetry, Mode=OneWay}" />
-                            <TextBlock Text="{x:Bind ViewModel.RetryHint, Mode=OneWay}" Style="{StaticResource CaptionStyle}" VerticalAlignment="Center" />
-                        </StackPanel>
                     </StackPanel>
                 </Border>
                 <TextBlock Text="{x:Bind ViewModel.FilesTitle, Mode=OneWay}" Style="{StaticResource SectionTitleStyle}"

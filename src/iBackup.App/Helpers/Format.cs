@@ -43,7 +43,7 @@ public static class Format
     };
 
     /// <summary>Describes whether a device is connected.</summary>
-    public static string Connection(DeviceInfo? device) => device == null ? "Waiting for a phone" : $"Connected: {device.Name}";
+    public static string Connection(DeviceInfo? device) => device == null ? "Waiting for an iPhone" : $"Connected: {device.Name}";
 
     /// <summary>Describes a media type.</summary>
     public static string Type(MediaType type) => type switch

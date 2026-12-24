@@ -6,159 +6,188 @@
     xmlns:core="using:iBackup.Core.Models">
 
     <ScrollViewer HorizontalScrollMode="Disabled">
-        <StackPanel Style="{StaticResource PageBodyStyle}">
-            <TextBlock Text="Home" Style="{StaticResource PageTitleStyle}" />
+        <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup>
+                <VisualState>
+                    <VisualState.StateTriggers>
+                        <AdaptiveTrigger MinWindowWidth="760" />
+                    </VisualState.StateTriggers>
+                    <VisualState.Setters>
+                        <Setter Target="SendButton.(Grid.Row)" Value="0" />
+                        <Setter Target="SendButton.(Grid.Column)" Value="1" />
+                        <Setter Target="SendButton.Margin" Value="0" />
+                    </VisualState.Setters>
+                </VisualState>
+            </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
+        <!-- Directly in a scroll viewer, a body narrower than its maximum width would sit off center. -->
+        <Grid>
+            <StackPanel Style="{StaticResource PageBodyStyle}">
+                <TextBlock Text="Home" Style="{StaticResource PageTitleStyle}" />
 
-            <InfoBar IsOpen="{x:Bind ViewModel.IsMessageOpen, Mode=TwoWay}" Title="{x:Bind ViewModel.MessageTitle, Mode=OneWay}"
-                     Message="{x:Bind ViewModel.MessageText, Mode=OneWay}" Severity="{x:Bind ViewModel.MessageSeverity, Mode=OneWay}">
-                <InfoBar.ActionButton>
-                    <HyperlinkButton Content="See details" Click="SeeDetails_Click"
-                                     Visibility="{x:Bind h:Show.If(ViewModel.HasMessageSession), Mode=OneWay}" />
-                </InfoBar.ActionButton>
-            </InfoBar>
+                <InfoBar IsOpen="{x:Bind ViewModel.IsMessageOpen, Mode=TwoWay}" Visibility="{x:Bind h:Show.If(ViewModel.IsMessageOpen), Mode=OneWay}" Title="{x:Bind ViewModel.MessageTitle, Mode=OneWay}"
+                         Message="{x:Bind ViewModel.MessageText, Mode=OneWay}" Severity="{x:Bind ViewModel.MessageSeverity, Mode=OneWay}">
+                    <InfoBar.ActionButton>
+                        <HyperlinkButton Content="{x:Bind ViewModel.MessageLink, Mode=OneWay}" Click="SeeDetails_Click"
+                                         Visibility="{x:Bind h:Show.If(ViewModel.HasMessageSession), Mode=OneWay}" />
+                    </InfoBar.ActionButton>
+                </InfoBar>
 
-            <!-- Device, progress, and the main action -->
-            <Border Style="{StaticResource SurfaceCardStyle}">
-                <StackPanel Spacing="16">
+                <!-- Device, progress, and the main action -->
+                <Border Style="{StaticResource SurfaceCardStyle}">
+                    <StackPanel Spacing="16">
+                        <Grid ColumnSpacing="16">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <Border Width="52" Height="52" CornerRadius="12" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                                <FontIcon Glyph="&#xE8EA;" FontSize="26" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                            </Border>
+                            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Text="{x:Bind ViewModel.HeroTitle, Mode=OneWay}" Style="{StaticResource SubtitleTextBlockStyle}"
+                                           TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+                                <TextBlock Text="{x:Bind ViewModel.HeroText, Mode=OneWay}" Style="{StaticResource SupportingTextStyle}" />
+                            </StackPanel>
+                            <ComboBox Grid.Column="2" ItemsSource="{x:Bind ViewModel.Devices}" SelectedItem="{x:Bind ViewModel.Device, Mode=OneWay}"
+                                      SelectionChanged="Device_SelectionChanged" AutomationProperties.Name="Device" VerticalAlignment="Center"
+                                      IsEnabled="{x:Bind h:Show.Not(ViewModel.IsBusy), Mode=OneWay}"
+                                      Visibility="{x:Bind h:Show.If(ViewModel.HasSeveralDevices), Mode=OneWay}">
+                                <ComboBox.ItemTemplate>
+                                    <DataTemplate x:DataType="core:DeviceInfo">
+                                        <TextBlock Text="{x:Bind Name}" />
+                                    </DataTemplate>
+                                </ComboBox.ItemTemplate>
+                            </ComboBox>
+                        </Grid>
+
+                        <!-- Ready -->
+                        <StackPanel Spacing="16" Visibility="{x:Bind h:Show.If(ViewModel.IsIdleAndConnected), Mode=OneWay}">
+                            <StackPanel Spacing="6" Visibility="{x:Bind h:Show.If(ViewModel.HasStorage), Mode=OneWay}">
+                                <ProgressBar Value="{x:Bind ViewModel.StoragePercent, Mode=OneWay}" AutomationProperties.Name="Device storage" />
+                                <TextBlock Text="{x:Bind ViewModel.StorageText, Mode=OneWay}" Style="{StaticResource CaptionStyle}" />
+                            </StackPanel>
+                        </StackPanel>
+
+                        <!-- What to do next. Sending also works without a cable, so it is always there, but quieter. -->
+                        <Grid ColumnSpacing="8" RowSpacing="4" Visibility="{x:Bind h:Show.IfNot(ViewModel.IsBusy), Mode=OneWay}">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="Auto" />
+                            </Grid.RowDefinitions>
+                            <StackPanel Orientation="Horizontal" Spacing="8" Visibility="{x:Bind h:Show.If(ViewModel.IsConnected), Mode=OneWay}">
+                                <Button Command="{x:Bind ViewModel.StartCommand}" Style="{StaticResource PrimaryActionStyle}" Content="Back up now"
+                                        ToolTipService.ToolTip="Back up now (Ctrl+B)" />
+                                <Button Content="Choose what to copy" Click="Preview_Click" Style="{StaticResource SecondaryActionStyle}" />
+                            </StackPanel>
+                            <Button Content="Back up over Wi-Fi" Click="Wireless_Click" Style="{StaticResource SecondaryActionStyle}"
+                                    Visibility="{x:Bind h:Show.IfNot(ViewModel.IsConnected), Mode=OneWay}" />
+                            <HyperlinkButton x:Name="SendButton" Grid.Row="1" Content="Send to iPhone" Click="Send_Click" MinHeight="40" Margin="-12,0,0,0"
+                                             ToolTipService.ToolTip="Put photos and videos from this PC on your iPhone" />
+                        </Grid>
+
+                        <!-- Running. It follows the actions, so focus moves from Back up now to Pause. -->
+                        <StackPanel Spacing="12" Visibility="{x:Bind h:Show.If(ViewModel.IsBusy), Mode=OneWay}">
+                            <ProgressBar Value="{x:Bind ViewModel.ProgressPercent, Mode=OneWay}" IsIndeterminate="{x:Bind ViewModel.IsScanning, Mode=OneWay}"
+                                         ShowPaused="{x:Bind ViewModel.IsPaused, Mode=OneWay}" AutomationProperties.Name="Backup progress" />
+                            <TextBlock Text="{x:Bind ViewModel.CurrentFile, Mode=OneWay}" Style="{StaticResource CaptionStyle}"
+                                       TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
+                            <VariableSizedWrapGrid Orientation="Horizontal" ItemWidth="180">
+                                <StackPanel Margin="0,0,12,8">
+                                    <TextBlock Text="Files" Style="{StaticResource CaptionStyle}" />
+                                    <TextBlock Text="{x:Bind ViewModel.FilesText, Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                </StackPanel>
+                                <StackPanel Margin="0,0,12,8" Visibility="{x:Bind h:Show.IfNot(ViewModel.IsScanning), Mode=OneWay}">
+                                    <TextBlock Text="Copied" Style="{StaticResource CaptionStyle}" />
+                                    <TextBlock Text="{x:Bind ViewModel.BytesText, Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                </StackPanel>
+                                <StackPanel Margin="0,0,12,8" Visibility="{x:Bind h:Show.IfNot(ViewModel.IsScanning), Mode=OneWay}">
+                                    <TextBlock Text="Speed" Style="{StaticResource CaptionStyle}" />
+                                    <TextBlock Text="{x:Bind ViewModel.SpeedText, Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                </StackPanel>
+                                <StackPanel Margin="0,0,12,8" Visibility="{x:Bind h:Show.IfNot(ViewModel.IsScanning), Mode=OneWay}">
+                                    <TextBlock Text="Time left" Style="{StaticResource CaptionStyle}" />
+                                    <TextBlock Text="{x:Bind ViewModel.TimeLeftText, Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                </StackPanel>
+                            </VariableSizedWrapGrid>
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button Content="{x:Bind ViewModel.PauseText, Mode=OneWay}" Command="{x:Bind ViewModel.PauseCommand}"
+                                        Style="{StaticResource SecondaryActionStyle}" MinWidth="110" />
+                                <Button Content="Cancel" Command="{x:Bind ViewModel.CancelCommand}" Style="{StaticResource SecondaryActionStyle}" MinWidth="110"
+                                        IsEnabled="{x:Bind h:Show.Not(ViewModel.IsStopping), Mode=OneWay}" />
+                            </StackPanel>
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Destination -->
+                <Border Style="{StaticResource SurfaceCardStyle}">
+                    <StackPanel Spacing="12">
+                        <StackPanel Spacing="2">
+                            <TextBlock Text="Backup folder" Style="{StaticResource SectionTitleStyle}" />
+                            <TextBlock Text="{x:Bind ViewModel.DestinationPath, Mode=OneWay}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+                            <TextBlock Text="{x:Bind ViewModel.DestinationNote, Mode=OneWay}" Style="{StaticResource CaptionStyle}" />
+                        </StackPanel>
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <Button Content="Change folder" Click="ChangeFolder_Click" IsEnabled="{x:Bind h:Show.Not(ViewModel.IsBusy), Mode=OneWay}" />
+                            <Button Content="Open folder" Command="{x:Bind ViewModel.OpenDestinationCommand}" />
+                        </StackPanel>
+                    </StackPanel>
+                </Border>
+
+                <!-- Totals -->
+                <Border Style="{StaticResource SurfaceCardStyle}" Visibility="{x:Bind h:Show.If(ViewModel.ShowStats), Mode=OneWay}">
                     <Grid ColumnSpacing="16">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <Border Width="52" Height="52" CornerRadius="12" Background="{ThemeResource SubtleFillColorSecondaryBrush}">
-                            <FontIcon Glyph="&#xE8EA;" FontSize="26" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
-                        </Border>
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="2">
-                            <TextBlock Text="{x:Bind ViewModel.HeroTitle, Mode=OneWay}" Style="{StaticResource SubtitleTextBlockStyle}"
-                                       TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
-                            <TextBlock Text="{x:Bind ViewModel.HeroText, Mode=OneWay}" Style="{StaticResource SupportingTextStyle}" />
+                        <StackPanel>
+                            <TextBlock Text="Files saved" Style="{StaticResource CaptionStyle}" />
+                            <TextBlock Text="{x:Bind ViewModel.StatsFiles, Mode=OneWay}" Style="{StaticResource SubtitleTextBlockStyle}" />
                         </StackPanel>
-                        <ComboBox Grid.Column="2" ItemsSource="{x:Bind ViewModel.Devices}" SelectedItem="{x:Bind ViewModel.Device, Mode=OneWay}"
-                                  SelectionChanged="Device_SelectionChanged" AutomationProperties.Name="Device" VerticalAlignment="Center"
-                                  IsEnabled="{x:Bind h:Show.Not(ViewModel.IsBusy), Mode=OneWay}"
-                                  Visibility="{x:Bind h:Show.If(ViewModel.HasSeveralDevices), Mode=OneWay}">
-                            <ComboBox.ItemTemplate>
-                                <DataTemplate x:DataType="core:DeviceInfo">
-                                    <TextBlock Text="{x:Bind Name}" />
-                                </DataTemplate>
-                            </ComboBox.ItemTemplate>
-                        </ComboBox>
+                        <StackPanel Grid.Column="1">
+                            <TextBlock Text="Total size" Style="{StaticResource CaptionStyle}" />
+                            <TextBlock Text="{x:Bind ViewModel.StatsSize, Mode=OneWay}" Style="{StaticResource SubtitleTextBlockStyle}" />
+                        </StackPanel>
+                        <StackPanel Grid.Column="2">
+                            <TextBlock Text="Last backup" Style="{StaticResource CaptionStyle}" />
+                            <TextBlock Text="{x:Bind ViewModel.StatsLast, Mode=OneWay}" Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
+                        </StackPanel>
                     </Grid>
+                </Border>
 
-                    <!-- Running -->
-                    <StackPanel Spacing="12" Visibility="{x:Bind h:Show.If(ViewModel.IsBusy), Mode=OneWay}">
-                        <ProgressBar Value="{x:Bind ViewModel.ProgressPercent, Mode=OneWay}" IsIndeterminate="{x:Bind ViewModel.IsScanning, Mode=OneWay}"
-                                     ShowPaused="{x:Bind ViewModel.IsPaused, Mode=OneWay}" AutomationProperties.Name="Backup progress" />
-                        <TextBlock Text="{x:Bind ViewModel.CurrentFile, Mode=OneWay}" Style="{StaticResource CaptionStyle}"
-                                   TextWrapping="NoWrap" TextTrimming="CharacterEllipsis" />
-                        <VariableSizedWrapGrid Orientation="Horizontal" ItemWidth="180">
-                            <StackPanel Margin="0,0,12,8">
-                                <TextBlock Text="Files" Style="{StaticResource CaptionStyle}" />
-                                <TextBlock Text="{x:Bind ViewModel.FilesText, Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                            </StackPanel>
-                            <StackPanel Margin="0,0,12,8" Visibility="{x:Bind h:Show.IfNot(ViewModel.IsScanning), Mode=OneWay}">
-                                <TextBlock Text="Copied" Style="{StaticResource CaptionStyle}" />
-                                <TextBlock Text="{x:Bind ViewModel.BytesText, Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                            </StackPanel>
-                            <StackPanel Margin="0,0,12,8" Visibility="{x:Bind h:Show.IfNot(ViewModel.IsScanning), Mode=OneWay}">
-                                <TextBlock Text="Speed" Style="{StaticResource CaptionStyle}" />
-                                <TextBlock Text="{x:Bind ViewModel.SpeedText, Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                            </StackPanel>
-                            <StackPanel Margin="0,0,12,8" Visibility="{x:Bind h:Show.IfNot(ViewModel.IsScanning), Mode=OneWay}">
-                                <TextBlock Text="Time left" Style="{StaticResource CaptionStyle}" />
-                                <TextBlock Text="{x:Bind ViewModel.TimeLeftText, Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}" />
-                            </StackPanel>
-                        </VariableSizedWrapGrid>
+                <!-- Automation -->
+                <Border Style="{StaticResource SurfaceCardStyle}" Visibility="{x:Bind h:Show.If(ViewModel.ShowAutomation), Mode=OneWay}">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="Automatic backups" Style="{StaticResource SectionTitleStyle}" />
+                        <ToggleSwitch Header="{x:Bind ViewModel.AutoBackupText, Mode=OneWay}" IsOn="{x:Bind ViewModel.AutoBackup, Mode=TwoWay}" />
                         <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button Content="{x:Bind ViewModel.PauseText, Mode=OneWay}" Command="{x:Bind ViewModel.PauseCommand}"
-                                    Style="{StaticResource SecondaryActionStyle}" MinWidth="110" />
-                            <Button Content="Cancel" Command="{x:Bind ViewModel.CancelCommand}" Style="{StaticResource SecondaryActionStyle}" MinWidth="110"
-                                    IsEnabled="{x:Bind h:Show.Not(ViewModel.IsStopping), Mode=OneWay}" />
+                            <TextBlock Text="{x:Bind ViewModel.ScheduleText, Mode=OneWay}" VerticalAlignment="Center" Style="{StaticResource SupportingTextStyle}" />
+                            <HyperlinkButton Content="Edit schedule" Click="Schedule_Click" />
                         </StackPanel>
                     </StackPanel>
+                </Border>
 
-                    <!-- Ready -->
-                    <StackPanel Spacing="16" Visibility="{x:Bind h:Show.If(ViewModel.IsIdleAndConnected), Mode=OneWay}">
-                        <StackPanel Spacing="6" Visibility="{x:Bind h:Show.If(ViewModel.HasStorage), Mode=OneWay}">
-                            <ProgressBar Value="{x:Bind ViewModel.StoragePercent, Mode=OneWay}" AutomationProperties.Name="Device storage" />
-                            <TextBlock Text="{x:Bind ViewModel.StorageText, Mode=OneWay}" Style="{StaticResource CaptionStyle}" />
-                        </StackPanel>
-                        <StackPanel Orientation="Horizontal" Spacing="8">
-                            <Button Command="{x:Bind ViewModel.StartCommand}" Style="{StaticResource PrimaryActionStyle}" Content="Back up now"
-                                    ToolTipService.ToolTip="Ctrl+B" />
-                            <Button Content="Choose what to copy" Click="Preview_Click" Style="{StaticResource SecondaryActionStyle}" />
-                        </StackPanel>
+                <!-- Help -->
+                <Expander Header="iBackup cannot see my photos" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
+                          Visibility="{x:Bind h:Show.If(ViewModel.ShowHelp), Mode=OneWay}">
+                    <StackPanel Spacing="10">
+                        <TextBlock Style="{StaticResource SupportingTextStyle}" Text="1. Unlock the iPhone and keep the screen on." />
+                        <TextBlock Style="{StaticResource SupportingTextStyle}" Text="2. Reconnect the cable, and tap Trust when it asks." />
+                        <TextBlock Style="{StaticResource SupportingTextStyle}" Text="3. Install Apple Devices from the Microsoft Store. It includes the USB driver." />
+                        <TextBlock Style="{StaticResource SupportingTextStyle}" Text="4. If you use iCloud Photos with Optimize Storage, some originals are only in iCloud and cannot be copied over USB." />
+                        <TextBlock Style="{StaticResource SupportingTextStyle}" Text="5. If files fail or arrive empty, open Settings &gt; Apps &gt; Photos on the iPhone and set Transfer to Mac or PC to Keep Originals. On older iOS, look in Settings &gt; Photos." />
+                        <HyperlinkButton Content="Open diagnostic logs" Command="{x:Bind ViewModel.OpenLogsCommand}" />
                     </StackPanel>
-
-                    <!-- Not connected -->
-                    <Button Content="Use Wi-Fi instead" Click="Wireless_Click" Style="{StaticResource SecondaryActionStyle}"
-                            Visibility="{x:Bind h:Show.IfNot(ViewModel.IsConnected), Mode=OneWay}" />
-                </StackPanel>
-            </Border>
-
-            <!-- Destination -->
-            <Border Style="{StaticResource SurfaceCardStyle}">
-                <StackPanel Spacing="12">
-                    <StackPanel Spacing="2">
-                        <TextBlock Text="Backup folder" Style="{StaticResource SectionTitleStyle}" />
-                        <TextBlock Text="{x:Bind ViewModel.DestinationPath, Mode=OneWay}" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
-                        <TextBlock Text="{x:Bind ViewModel.DestinationNote, Mode=OneWay}" Style="{StaticResource CaptionStyle}" />
-                    </StackPanel>
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <Button Content="Change folder" Click="ChangeFolder_Click" IsEnabled="{x:Bind h:Show.Not(ViewModel.IsBusy), Mode=OneWay}" />
-                        <Button Content="Open folder" Command="{x:Bind ViewModel.OpenDestinationCommand}" />
-                    </StackPanel>
-                </StackPanel>
-            </Border>
-
-            <!-- Totals -->
-            <Border Style="{StaticResource SurfaceCardStyle}" Visibility="{x:Bind h:Show.If(ViewModel.ShowStats), Mode=OneWay}">
-                <Grid ColumnSpacing="16">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <StackPanel>
-                        <TextBlock Text="Files saved" Style="{StaticResource CaptionStyle}" />
-                        <TextBlock Text="{x:Bind ViewModel.StatsFiles, Mode=OneWay}" Style="{StaticResource SubtitleTextBlockStyle}" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="1">
-                        <TextBlock Text="Total size" Style="{StaticResource CaptionStyle}" />
-                        <TextBlock Text="{x:Bind ViewModel.StatsSize, Mode=OneWay}" Style="{StaticResource SubtitleTextBlockStyle}" />
-                    </StackPanel>
-                    <StackPanel Grid.Column="2">
-                        <TextBlock Text="Last backup" Style="{StaticResource CaptionStyle}" />
-                        <TextBlock Text="{x:Bind ViewModel.StatsLast, Mode=OneWay}" Style="{StaticResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
-                    </StackPanel>
-                </Grid>
-            </Border>
-
-            <!-- Automation -->
-            <Border Style="{StaticResource SurfaceCardStyle}" Visibility="{x:Bind h:Show.If(ViewModel.ShowAutomation), Mode=OneWay}">
-                <StackPanel Spacing="12">
-                    <TextBlock Text="Automatic backups" Style="{StaticResource SectionTitleStyle}" />
-                    <ToggleSwitch Header="When this device connects" IsOn="{x:Bind ViewModel.AutoBackup, Mode=TwoWay}" />
-                    <StackPanel Orientation="Horizontal" Spacing="8">
-                        <TextBlock Text="{x:Bind ViewModel.ScheduleText, Mode=OneWay}" VerticalAlignment="Center" Style="{StaticResource SupportingTextStyle}" />
-                        <HyperlinkButton Content="Edit schedule" Click="Schedule_Click" />
-                    </StackPanel>
-                </StackPanel>
-            </Border>
-
-            <!-- Help -->
-            <Expander Header="iBackup cannot see my photos" HorizontalAlignment="Stretch" HorizontalContentAlignment="Stretch"
-                      Visibility="{x:Bind h:Show.If(ViewModel.ShowHelp), Mode=OneWay}">
-                <StackPanel Spacing="10">
-                    <TextBlock Style="{StaticResource SupportingTextStyle}" Text="1. Unlock the device and keep the screen on." />
-                    <TextBlock Style="{StaticResource SupportingTextStyle}" Text="2. Reconnect the cable, and tap Trust when the device asks." />
-                    <TextBlock Style="{StaticResource SupportingTextStyle}" Text="3. Install Apple Devices from the Microsoft Store. It includes the USB driver." />
-                    <TextBlock Style="{StaticResource SupportingTextStyle}" Text="4. If you use iCloud Photos with Optimize Storage, some originals are only in iCloud and cannot be copied over USB." />
-                    <TextBlock Style="{StaticResource SupportingTextStyle}" Text="5. If files fail or arrive empty, open Settings &gt; Apps &gt; Photos on the device and set Transfer to Mac or PC to Keep Originals. On older iOS, look in Settings &gt; Photos." />
-                    <HyperlinkButton Content="Open diagnostic logs" Command="{x:Bind ViewModel.OpenLogsCommand}" />
-                </StackPanel>
-            </Expander>
-        </StackPanel>
+                </Expander>
+            </StackPanel>
+        </Grid>
     </ScrollViewer>
 </Page>

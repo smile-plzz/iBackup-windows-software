@@ -16,7 +16,7 @@
             <StackPanel MaxWidth="880" Spacing="{StaticResource PageSpacing}" Margin="0,0,0,8">
                 <TextBlock Text="Safe to delete report" Style="{StaticResource PageTitleStyle}" />
                 <TextBlock Style="{StaticResource SupportingTextStyle}"
-                           Text="Shows which photos and videos on your phone have a checked, complete copy on this PC. iBackup never deletes anything from your phone." />
+                           Text="Shows which photos and videos on your iPhone have a checked, complete copy on this PC. iBackup never deletes anything from your iPhone." />
                 <InfoBar x:Name="Message" IsClosable="False" Visibility="Collapsed" />
                 <InfoBar IsOpen="{x:Bind h:Show.HasText(ViewModel.Error), Mode=OneWay}" IsClosable="False" Severity="Error"
                          Visibility="{x:Bind h:Show.IfText(ViewModel.Error), Mode=OneWay}"
@@ -26,13 +26,13 @@
                         <TextBlock Text="{x:Bind ViewModel.BusyText, Mode=OneWay}" TextWrapping="Wrap" />
                         <ProgressBar IsIndeterminate="{x:Bind ViewModel.IsScanning, Mode=OneWay}" Value="{x:Bind ViewModel.Percent, Mode=OneWay}"
                                      AutomationProperties.Name="Report progress" />
-                        <TextBlock Text="Every copy is read completely, so this can take a while. Leave this page to stop." Style="{StaticResource CaptionStyle}" />
+                        <TextBlock Text="Every copy is read completely, so this can take a while." Style="{StaticResource CaptionStyle}" />
                     </StackPanel>
                 </Border>
 
                 <StackPanel Spacing="{StaticResource PageSpacing}" Visibility="{x:Bind h:Show.If(ViewModel.IsReady), Mode=OneWay}">
-                    <InfoBar IsOpen="True" IsClosable="False" Severity="Warning" Title="Before you delete anything on the phone"
-                             Message="If iCloud Photos is on, deleting a photo on the phone also deletes it from iCloud and from your other devices. One copy on this PC is then the only copy left, and one copy is not a backup. Keep a second copy on another drive first." />
+                    <InfoBar IsOpen="True" IsClosable="False" Severity="Warning" Title="Before you delete anything on the iPhone"
+                             Message="If iCloud Photos is on, deleting a photo on the iPhone also deletes it from iCloud and from your other devices. One copy on this PC is then the only copy left, and one copy is not a backup. Keep a second copy on another drive first." />
                     <Border Style="{StaticResource SurfaceCardStyle}">
                         <StackPanel Spacing="12">
                             <TextBlock Text="{x:Bind ViewModel.Summary, Mode=OneWay}" Style="{StaticResource SectionTitleStyle}" AutomationProperties.LiveSetting="Polite" />

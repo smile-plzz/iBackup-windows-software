@@ -30,14 +30,11 @@ public sealed partial class PreviewGroup(string name, Func<ScannedFile, bool> co
 /// <param name="File">The file.</param>
 public sealed record PreviewRow(ScannedFile File)
 {
-    /// <summary>Gets the capture date.</summary>
-    public string Date => File.HasKnownDate ? File.CreationDate.ToString("g") : "Unknown date";
+    /// <summary>Gets the type and the capture date.</summary>
+    public string Details => $"{Format.Type(File.MediaType)}, {(File.HasKnownDate ? File.CreationDate.ToString("g") : "unknown date")}";
 
     /// <summary>Gets the size.</summary>
     public string Size => Format.Size(File.FileSize);
-
-    /// <summary>Gets the type.</summary>
-    public string Type => Format.Type(File.MediaType);
 }
 
 /// <summary>

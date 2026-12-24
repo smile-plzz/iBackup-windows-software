@@ -42,7 +42,7 @@ public sealed partial class SafeToDeleteViewModel(IBackupEngine engine, SafeToDe
     private string _error = string.Empty;
 
     [ObservableProperty]
-    private string _busyText = "Looking at the phone";
+    private string _busyText = "Looking for photos and videos on your iPhone";
 
     [ObservableProperty]
     private bool _isScanning = true;
@@ -87,7 +87,7 @@ public sealed partial class SafeToDeleteViewModel(IBackupEngine engine, SafeToDe
 
         try
         {
-            var found = new Progress<int>(count => BusyText = IsScanning ? $"Found {Format.Files(count)} on the phone so far" : BusyText);
+            var found = new Progress<int>(count => BusyText = IsScanning ? $"Found {Format.Files(count)} so far" : BusyText);
             var listed = await Task.Run(() => engine.PreviewAsync(device, found, _cancellation.Token));
             IsScanning = false;
             var progress = new Progress<(int Checked, int Total)>(value =>
@@ -127,9 +127,9 @@ public sealed partial class SafeToDeleteViewModel(IBackupEngine engine, SafeToDe
         NotSafeReason.DriveNotConnected => "The copy is on a drive that is not connected",
         NotSafeReason.CopyUnreadable => "The copy could not be read",
         NotSafeReason.CopyChanged => "The copy has changed since the backup",
-        NotSafeReason.CopySmaller => "The copy is smaller than the file on the phone",
+        NotSafeReason.CopySmaller => "The copy is smaller than the file on the iPhone",
         NotSafeReason.NoFingerprint => "The copy has no recorded fingerprint, so it cannot be checked",
-        NotSafeReason.NoDate => "The phone reports no capture date, so the copy cannot be matched with certainty",
+        NotSafeReason.NoDate => "The iPhone reports no capture date, so the copy cannot be matched with certainty",
         _ => "Another file of the same photo is left out"
     };
 

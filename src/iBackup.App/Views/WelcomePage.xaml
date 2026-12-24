@@ -6,45 +6,48 @@
     xmlns:controls="using:iBackup.App.Controls">
 
     <ScrollViewer HorizontalScrollMode="Disabled">
-        <StackPanel Style="{StaticResource PageBodyStyle}" MaxWidth="680">
-            <StackPanel Spacing="4">
-                <TextBlock Text="Back up your iPhone to this PC" Style="{StaticResource PageTitleStyle}" />
-                <TextBlock Text="iBackup copies photos and videos. It never deletes or changes anything on your phone." Style="{StaticResource SupportingTextStyle}" />
-            </StackPanel>
+        <!-- Directly in a scroll viewer, a body narrower than its maximum width would sit off center. -->
+        <Grid>
+            <StackPanel Style="{StaticResource PageBodyStyle}" MaxWidth="680">
+                <StackPanel Spacing="4">
+                    <TextBlock Text="Back up your iPhone to this PC" Style="{StaticResource PageTitleStyle}" />
+                    <TextBlock Text="iBackup copies photos and videos. It never deletes or changes anything on your iPhone." Style="{StaticResource SupportingTextStyle}" />
+                </StackPanel>
 
-            <Border Style="{StaticResource SurfaceCardStyle}">
+                <Border Style="{StaticResource SurfaceCardStyle}">
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="1. Connect your iPhone" Style="{StaticResource SectionTitleStyle}" />
+                        <TextBlock Text="Use a USB cable, unlock the iPhone, and tap Trust when it asks. You can also do this later." Style="{StaticResource SupportingTextStyle}" />
+                        <TextBlock Text="Tip: on the iPhone, open Settings &gt; Apps &gt; Photos and set Transfer to Mac or PC to Keep Originals, so files are not converted while copying. On older iOS, look in Settings &gt; Photos." Style="{StaticResource SupportingTextStyle}" />
+                        <TextBlock Text="{x:Bind h:Format.Connection(Main.Device), Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}" AutomationProperties.LiveSetting="Polite" />
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource SurfaceCardStyle}">
+                    <StackPanel Spacing="8">
+                        <TextBlock Text="2. Choose a backup folder" Style="{StaticResource SectionTitleStyle}" />
+                        <TextBlock Text="{x:Bind Settings.DestinationPath, Mode=OneWay}" TextWrapping="Wrap" />
+                        <Button Content="Change folder" Click="ChangeFolder_Click" />
+                    </StackPanel>
+                </Border>
+
+                <Border Style="{StaticResource SurfaceCardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="3. Choose what happens by itself" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
+                        <controls:SettingRow Header="Back up when an iPhone connects" Description="Only new files are copied.">
+                            <ToggleSwitch IsOn="{x:Bind Settings.AutoBackup, Mode=TwoWay}" />
+                        </controls:SettingRow>
+                        <controls:SettingRow Header="Start with Windows" Description="iBackup waits in the notification area.">
+                            <ToggleSwitch IsOn="{x:Bind Settings.StartWithWindows, Mode=TwoWay}" />
+                        </controls:SettingRow>
+                    </StackPanel>
+                </Border>
+
                 <StackPanel Spacing="8">
-                    <TextBlock Text="1. Connect your phone" Style="{StaticResource SectionTitleStyle}" />
-                    <TextBlock Text="Use a USB cable, unlock the phone, and tap Trust when it asks. You can also do this later." Style="{StaticResource SupportingTextStyle}" />
-                    <TextBlock Text="Tip: on the phone, open Settings &gt; Apps &gt; Photos and set Transfer to Mac or PC to Keep Originals, so files are not converted while copying. On older iOS, look in Settings &gt; Photos." Style="{StaticResource SupportingTextStyle}" />
-                    <TextBlock Text="{x:Bind h:Format.Connection(Main.Device), Mode=OneWay}" Style="{StaticResource BodyStrongTextBlockStyle}" AutomationProperties.LiveSetting="Polite" />
+                    <Button Content="Get started" Click="Finish_Click" Style="{StaticResource PrimaryActionStyle}" />
+                    <TextBlock Text="You can change all of this in Settings." Style="{StaticResource CaptionStyle}" />
                 </StackPanel>
-            </Border>
-
-            <Border Style="{StaticResource SurfaceCardStyle}">
-                <StackPanel Spacing="8">
-                    <TextBlock Text="2. Choose a backup folder" Style="{StaticResource SectionTitleStyle}" />
-                    <TextBlock Text="{x:Bind Settings.DestinationPath, Mode=OneWay}" TextWrapping="Wrap" />
-                    <Button Content="Change folder" Click="ChangeFolder_Click" />
-                </StackPanel>
-            </Border>
-
-            <Border Style="{StaticResource SurfaceCardStyle}">
-                <StackPanel>
-                    <TextBlock Text="3. Choose what happens by itself" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
-                    <controls:SettingRow Header="Back up when a phone connects" Description="Only new files are copied.">
-                        <ToggleSwitch IsOn="{x:Bind Settings.AutoBackup, Mode=TwoWay}" />
-                    </controls:SettingRow>
-                    <controls:SettingRow Header="Start with Windows" Description="iBackup waits in the notification area.">
-                        <ToggleSwitch IsOn="{x:Bind Settings.StartWithWindows, Mode=TwoWay}" />
-                    </controls:SettingRow>
-                </StackPanel>
-            </Border>
-
-            <StackPanel Spacing="8">
-                <Button Content="Get started" Click="Finish_Click" Style="{StaticResource PrimaryActionStyle}" />
-                <TextBlock Text="You can change all of this in Settings." Style="{StaticResource CaptionStyle}" />
             </StackPanel>
-        </StackPanel>
+        </Grid>
     </ScrollViewer>
 </Page>

@@ -35,7 +35,7 @@ public sealed partial class MainViewModel : ObservableObject
     private bool _isWaitingForUnlock;
 
     [ObservableProperty]
-    [NotifyPropertyChangedFor(nameof(IsConnected), nameof(IsIdleAndConnected), nameof(HeroTitle), nameof(HeroText), nameof(DestinationPath), nameof(DestinationNote), nameof(StorageText), nameof(StoragePercent), nameof(HasStorage), nameof(AutoBackup))]
+    [NotifyPropertyChangedFor(nameof(IsConnected), nameof(IsIdleAndConnected), nameof(HeroTitle), nameof(HeroText), nameof(DestinationPath), nameof(DestinationNote), nameof(StorageText), nameof(StoragePercent), nameof(HasStorage), nameof(AutoBackup), nameof(AutoBackupText))]
     [NotifyCanExecuteChangedFor(nameof(StartCommand))]
     private DeviceInfo? _device;
 
@@ -158,8 +158,8 @@ public sealed partial class MainViewModel : ObservableObject
 
     /// <summary>Gets the line under the main status.</summary>
     public string HeroText => IsBusy
-        ? IsPaused ? "The current file finishes first. Resume when you are ready." : "Keep the device unlocked and connected."
-        : IsConnected ? "Connected with USB. Keep it unlocked while copying." : "Use a USB cable, unlock the device, and tap Trust. You can also send files over Wi-Fi.";
+        ? IsPaused ? "The current file finishes first. Resume when you are ready." : "Keep it unlocked and connected."
+        : IsConnected ? "Connected with USB. Keep it unlocked. Only new photos and videos are copied." : "Plug it in with a USB cable, unlock it, and tap Trust when it asks. Wi-Fi works without a cable.";
 
     /// <summary>Gets the pause button text.</summary>
     public string PauseText => IsPaused ? "Resume" : "Pause";
@@ -201,6 +201,9 @@ public sealed partial class MainViewModel : ObservableObject
         }
     }
 
+    /// <summary>Gets what the automatic backup setting applies to.</summary>
+    public string AutoBackupText => Device == null ? "When an iPhone connects" : $"When {Device.Name} connects";
+
     /// <summary>Gets the next scheduled run.</summary>
     public string ScheduleText => _settings.Preferences.Schedule.CalculateNextRunTime(DateTime.Now) is { } next
         ? $"Next: {Format.When(next)}"
@@ -217,6 +220,9 @@ public sealed partial class MainViewModel : ObservableObject
 
     /// <summary>Gets a value indicating whether the message can open a session.</summary>
     public bool HasMessageSession => MessageSessionId != null;
+
+    /// <summary>Gets what the session behind the message offers.</summary>
+    public string MessageLink => MessageSeverity == InfoBarSeverity.Warning ? "See why and try again" : "See details";
 
     /// <summary>
     /// Copies exactly these files.
@@ -268,6 +274,7 @@ public sealed partial class MainViewModel : ObservableObject
         MessageSeverity = severity;
         MessageSessionId = sessionId;
         OnPropertyChanged(nameof(HasMessageSession));
+        OnPropertyChanged(nameof(MessageLink));
         IsMessageOpen = true;
     }
 
@@ -322,8 +329,22 @@ public sealed partial class MainViewModel : ObservableObject
 
     private async Task RunBackupAsync(IReadOnlyList<ScannedFile>? selection, bool automatic)
     {
-        if (Device is not { } device || IsBusy || _engine.IsRunning)
+        // A page that was just closed may still be reading the phone. It stops within a moment.
+        for (int i = 0; i < 20 && !IsBusy && _engine.IsRunning; i++)
         {
+            await Task.Delay(100);
+        }
+
+        if (Device is not { } device || IsBusy)
+        {
+            return;
+        }
+
+        if (_engine.IsRunning)
+        {
+            const string reason = "Another page is still reading it. Wait until it is done, or leave that page, then start the backup again.";
+            ShowMessage("Your iPhone is busy", reason, InfoBarSeverity.Informational);
+            _notifier.Problem("Your iPhone is busy", reason);
             return;
         }
 
@@ -358,7 +379,7 @@ public sealed partial class MainViewModel : ObservableObject
             string title = ex switch
             {
                 InsufficientSpaceException => "Not enough space",
-                DeviceMediaAccessException => "The device is not available",
+                DeviceMediaAccessException => "Your iPhone is not available",
                 DirectoryNotFoundException or IOException or UnauthorizedAccessException => "The backup folder cannot be used",
                 _ => "The backup could not finish"
             };
@@ -388,10 +409,17 @@ public sealed partial class MainViewModel : ObservableObject
             ShowMessage("Some files were not copied", text, InfoBarSeverity.Warning, session.Id);
             _notifier.Problem("Some files were not copied", text);
         }
+        else if (session.TotalFiles == 0)
+        {
+            string text = $"{deviceName} has no photos or videos of the types chosen in Settings.";
+            ShowMessage("Nothing to copy", text, InfoBarSeverity.Informational);
+            _notifier.Completed("Nothing to copy", text);
+        }
         else if (session.NewFiles == 0)
         {
-            ShowMessage("Everything is backed up", $"All {Format.Files(session.SkippedFiles)} were already on your PC.", InfoBarSeverity.Success);
-            _notifier.Completed("Everything is backed up", $"Nothing new on {deviceName}.");
+            string text = $"Nothing new on {deviceName}, so nothing was copied. {Format.Count(session.SkippedFiles, "file is", "files are")} already on your PC.";
+            ShowMessage("Everything is already backed up", text, InfoBarSeverity.Success);
+            _notifier.Completed("Everything is already backed up", text);
         }
         else
         {
@@ -434,8 +462,8 @@ public sealed partial class MainViewModel : ObservableObject
 
                 if (attempt == 0)
                 {
-                    ShowMessage("Unlock your device", "The backup starts by itself once the device is unlocked and trusts this PC.", InfoBarSeverity.Informational);
-                    _notifier.Problem("Unlock your device", $"Unlock {device.Name} to start its backup.");
+                    ShowMessage("Unlock your iPhone", "The backup starts by itself once it is unlocked and trusts this PC.", InfoBarSeverity.Informational);
+                    _notifier.Problem("Unlock your iPhone", $"Unlock {device.Name} to start its backup.");
                 }
 
                 await Task.Delay(UnlockCheckInterval);
