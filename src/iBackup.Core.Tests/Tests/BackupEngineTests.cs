@@ -512,11 +512,11 @@ public sealed class BackupEngineTests : IAsyncLifetime
     {
         _phone.Add("IMG_0001.JPG", [1, 1]);
         await BackUpAsync();
-        _phone.Add("IMG_0001.JPG", [2, 2, 2], listedSize: 900);
+        _phone.Add("IMG_0001.JPG", SampleFiles.Jpeg, listedSize: 900);
 
         (await BackUpAsync()).ReplacedFiles.Should().Be(0);
 
-        await ShouldHaveBothAsync([1, 1], [2, 2, 2]);
+        await ShouldHaveBothAsync([1, 1], SampleFiles.Jpeg);
     }
 
     [Fact]
@@ -628,6 +628,280 @@ public sealed class BackupEngineTests : IAsyncLifetime
         SavedFiles().Should().ContainSingle("the next runs neither lose nor duplicate the photo");
     }
 
+    [Fact]
+    public async Task FailedFile_IsTriedAgainOnANewConnection_AndCountsAsNew()
+    {
+        var flaky = _phone.Add("IMG_0001.JPG");
+        _phone.Add("IMG_0002.JPG");
+        _phone.Errors[flaky.SourcePath] = "Read error";
+        _phone.OnReconnect = _phone.Errors.Clear;
+        var updates = new List<BackupProgress>();
+        _engine.ProgressChanged += (_, update) => updates.Add(update);
+
+        var session = await BackUpAsync();
+
+        session.Should().BeEquivalentTo(new { Status = BackupStatus.Complete, TotalFiles = 2, NewFiles = 2, FailedFiles = 0, TotalBytes = 32L });
+        (await _database.Repository.GetFailuresAsync(session.Id)).Should().BeEmpty();
+        _phone.Log.Should().Equal("IMG_0001.JPG", "IMG_0002.JPG", "reconnect", "IMG_0001.JPG");
+
+        var copying = updates.Where(update => !update.IsScanning).ToList();
+        copying.Select(update => update.FilesCompleted).Should().BeInAscendingOrder();
+        copying.Select(update => update.BytesCompleted).Should().BeInAscendingOrder();
+        copying.First(update => update.IsRetrying).Should().BeEquivalentTo(new { FilesCompleted = 1, BytesCompleted = 16L });
+        copying[^1].Should().BeEquivalentTo(new { FilesCompleted = 2, BytesCompleted = 32L, IsRetrying = false });
+    }
+
+    [Fact]
+    public async Task NothingFailed_DoesNotReconnect_AndUsesOneConnection()
+    {
+        _phone.Add("IMG_0001.JPG");
+        _phone.Add("IMG_0002.JPG");
+
+        await BackUpAsync();
+
+        _phone.Log.Should().Equal("IMG_0001.JPG", "IMG_0002.JPG");
+        _phone.TransfersWithoutConnection.Should().Be(0);
+        _phone.OpenConnections.Should().Be(0, "the connection is released when the backup ends");
+    }
+
+    [Fact]
+    public async Task HopelessFiles_AreNotAllTriedTwice()
+    {
+        for (int i = 0; i < 100; i++)
+        {
+            _phone.Add($"IMG_E{i:D4}.JPG", content: [], listedSize: 100);
+            _phone.Errors[_phone.Add($"IMG_{i:D4}.JPG").SourcePath] = "Read error";
+        }
+
+        var good = _phone.Add("IMG_9999.JPG");
+
+        var session = await BackUpAsync();
+        var failures = await _database.Repository.GetFailuresAsync(session.Id);
+
+        session.Should().BeEquivalentTo(new { Status = BackupStatus.Partial, TotalFiles = 201, NewFiles = 1, FailedFiles = 200 });
+        failures.Select(failure => failure.File.FileName).Should().OnlyHaveUniqueItems().And.HaveCount(200).And.NotContain(good.FileName);
+        _phone.Transfers.Should().Be(201 + 20, "each kind of failure gets ten more tries");
+        _phone.Log.SkipWhile(entry => entry != "reconnect").Skip(1).Take(10).Should().OnlyContain(
+            name => !name.StartsWith("IMG_E"), "an empty file can make the next one fail, so empty files come last");
+    }
+
+    [Fact]
+    public async Task RetryLimit_StartsAgainAfterASuccess()
+    {
+        for (int i = 0; i < 30; i++)
+        {
+            _phone.Errors[_phone.Add($"IMG_{i:D4}.JPG").SourcePath] = "Read error";
+        }
+
+        _phone.OnReconnect = () =>
+        {
+            foreach (string path in _phone.Errors.Keys.Where((_, index) => index % 10 == 9).ToList())
+            {
+                _phone.Errors.Remove(path);
+            }
+        };
+
+        var session = await BackUpAsync();
+
+        session.Should().BeEquivalentTo(new { NewFiles = 3, FailedFiles = 27 });
+        _phone.Transfers.Should().Be(60);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task StoppingDuringTheSecondTry_StillRecordsTheFailures(bool unplugged)
+    {
+        _phone.Errors[_phone.Add("IMG_0001.JPG").SourcePath] = "Read error";
+        _phone.Errors[_phone.Add("IMG_0002.JPG").SourcePath] = "Read error";
+        _phone.Add("IMG_0003.JPG");
+        if (unplugged)
+        {
+            _phone.IsAttached = false;
+        }
+        else
+        {
+            _phone.OnReconnect = _engine.Cancel;
+        }
+
+        await FluentActions.Awaiting(BackUpAsync).Should().ThrowAsync<Exception>();
+
+        var session = await LastSessionAsync();
+        session.Should().BeEquivalentTo(new
+        {
+            Status = unplugged ? BackupStatus.Partial : BackupStatus.Cancelled,
+            NewFiles = 1,
+            FailedFiles = 2,
+            ErrorMessage = unplugged ? DeviceErrors.Disconnected : null
+        });
+        (await _database.Repository.GetFailuresAsync(session.Id)).Should().HaveCount(2);
+        _phone.OpenConnections.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task FullDriveDuringTheSecondTry_StopsTheBackup()
+    {
+        _phone.Errors[_phone.Add("IMG_0001.JPG").SourcePath] = "Disk error";
+        _phone.OnReconnect = () => _freeSpace = 0;
+
+        await FluentActions.Awaiting(BackUpAsync).Should().ThrowAsync<InsufficientSpaceException>();
+
+        (await LastSessionAsync()).FailedFiles.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task CutOffFile_IsNotKept_AndTheReasonIsInTheHistory()
+    {
+        var file = _phone.Add("IMG_0001.JPG", SampleFiles.Jpeg[..^2], listedSize: 5000);
+
+        var session = await BackUpAsync();
+
+        session.Should().BeEquivalentTo(new { NewFiles = 0, FailedFiles = 1 });
+        _phone.Transfers.Should().Be(2);
+        SavedFiles().Should().BeEmpty();
+        (await _database.Repository.GetFailuresAsync(session.Id)).Should().ContainSingle().Which.Reason.Should().Contain("Only 498 B of 4.9 KB arrived").And.Contain("Keep Originals");
+        (await _database.Repository.IsFileBackedUpAsync(Device.Udid, file)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ShortFile_ThatArrivesCompleteTheSecondTime_IsKept()
+    {
+        byte[] whole = [.. Enumerable.Repeat((byte)7, 50)];
+        var file = _phone.Add("IMG_0001.GIF", whole[..20], listedSize: 50);
+        _phone.OnReconnect = () => _phone.SetContent(file, whole);
+
+        (await BackUpAsync()).Should().BeEquivalentTo(new { Status = BackupStatus.Complete, NewFiles = 1, TotalBytes = 50L });
+    }
+
+    [Fact]
+    public async Task ConvertedFile_ThatIsSmallerTwice_IsKeptWhenComplete()
+    {
+        _phone.Add("IMG_0001.HEIC", SampleFiles.Jpeg, listedSize: 5000);
+
+        var first = await BackUpAsync();
+        var second = await BackUpAsync();
+
+        first.Should().BeEquivalentTo(new { Status = BackupStatus.Complete, NewFiles = 1, FailedFiles = 0 });
+        second.Should().BeEquivalentTo(new { NewFiles = 0, SkippedFiles = 1 });
+        _phone.Transfers.Should().Be(2);
+    }
+
+    [Fact]
+    public async Task ShortFile_WithAnotherLengthEachTime_IsNotKept()
+    {
+        var file = _phone.Add("IMG_0001.JPG", SampleFiles.Jpeg, listedSize: 5000);
+        _phone.OnReconnect = () => _phone.SetContent(file, [.. SampleFiles.Jpeg, 0]);
+
+        (await BackUpAsync()).FailedFiles.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task EditFile_IsCopiedBesideItsPhoto_AndIsNotListedAsAPhoto()
+    {
+        _phone.Add("IMG_0001.HEIC", edits: [("IMG_0001.AAE", [1]), ("IMG_O0001.AAE", [2, 2])]);
+
+        var preview = await _engine.PreviewAsync(Device);
+        var first = await BackUpAsync();
+        var second = await BackUpAsync();
+
+        preview.Should().ContainSingle();
+        first.Should().BeEquivalentTo(new { TotalFiles = 3, NewFiles = 3 });
+        second.Should().BeEquivalentTo(new { NewFiles = 0, SkippedFiles = 3 });
+        SavedFiles().Should().Equal("IMG_0001.AAE", "IMG_0001.HEIC", "IMG_O0001.AAE");
+        (await RecordsAsync()).Should().ContainSingle().Which.FileName.Should().Be("IMG_0001.HEIC");
+        (await _database.Repository.GetStatsAsync()).TotalBackedUpFiles.Should().Be(1);
+        (await _database.Repository.GetFilesAsync(new LibraryQuery { IncludeEditFiles = true }, 0, 10)).Should().HaveCount(3);
+    }
+
+    [Fact]
+    public async Task EditFile_TakesTheNumberedNameAndFolderOfItsPhoto()
+    {
+        _phone.Add("IMG_0001.JPG", created: new DateTime(2026, 10, 1), folder: "a", edits: [("IMG_0001.AAE", [1])]);
+        _phone.Add("IMG_0001.JPG", created: new DateTime(2026, 10, 2), folder: "b", edits: [("IMG_0001.AAE", [2])]);
+        var settings = Settings;
+        settings.Rules.FileNamePattern = "{yyyy}_{name}";
+
+        await _engine.StartBackupAsync(Device, settings);
+
+        SavedFiles().Should().Equal("2026_IMG_0001-1.AAE", "2026_IMG_0001-1.JPG", "2026_IMG_0001.AAE", "2026_IMG_0001.JPG");
+        (await File.ReadAllBytesAsync(Path.Combine(MonthFolder, "2026_IMG_0001-1.AAE"))).Should().Equal(2);
+    }
+
+    [Fact]
+    public async Task EditFile_AddedLater_GoesBesideThePhotoCopiedBefore()
+    {
+        byte[] photo = Guid.NewGuid().ToByteArray();
+        _phone.Add("IMG_0001.JPG", photo);
+        await BackUpAsync();
+        _phone.Add("IMG_0001.JPG", photo, edits: [("IMG_0001.AAE", [1])]);
+        var settings = Settings;
+        settings.Rules.OrganizationMode = FileOrganizationMode.Flat;
+
+        var session = await _engine.StartBackupAsync(Device, settings);
+
+        session.Should().BeEquivalentTo(new { NewFiles = 1, SkippedFiles = 1 });
+        File.Exists(Path.Combine(MonthFolder, "IMG_0001.AAE")).Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task EditFiles_WithTheSameContent_StayWithTheirOwnPhotos()
+    {
+        _phone.Add("IMG_0001.JPG", edits: [("IMG_0001.AAE", [1])]);
+        _phone.Add("IMG_0002.JPG", edits: [("IMG_0002.AAE", [1])]);
+        await BackUpAsync();
+        await ExecuteAsync("DELETE FROM backed_up_files;");
+
+        var again = await BackUpAsync();
+
+        SavedFiles().Should().Equal("IMG_0001.AAE", "IMG_0001.JPG", "IMG_0002.AAE", "IMG_0002.JPG");
+        again.Should().BeEquivalentTo(new { NewFiles = 0, IdenticalFiles = 4 });
+    }
+
+    [Fact]
+    public async Task ChangedEditFile_ReplacesTheOldOne()
+    {
+        byte[] photo = Guid.NewGuid().ToByteArray();
+        _phone.Add("IMG_0001.JPG", photo, edits: [("IMG_0001.AAE", [1])]);
+        await BackUpAsync();
+        _phone.Add("IMG_0001.JPG", photo, edits: [("IMG_0001.AAE", [2, 2])]);
+
+        var session = await BackUpAsync();
+
+        session.Should().BeEquivalentTo(new { NewFiles = 1, ReplacedFiles = 1, SkippedFiles = 1 });
+        (await File.ReadAllBytesAsync(Path.Combine(MonthFolder, "IMG_0001.AAE"))).Should().Equal(2, 2);
+        SavedFiles().Should().Equal("IMG_0001.AAE", "IMG_0001.JPG");
+    }
+
+    [Fact]
+    public async Task EditFile_FollowsTheChoiceForItsPhoto()
+    {
+        _phone.Add("IMG_0001.JPG", edits: [("IMG_0001.AAE", [1])]);
+        _phone.Add("IMG_0002.MOV", edits: [("IMG_0002.AAE", [2])]);
+        var settings = Settings;
+        settings.Rules.IncludePhotos = false;
+
+        await _engine.StartBackupAsync(Device, settings);
+
+        SavedFiles().Should().Equal("IMG_0002.AAE", "IMG_0002.MOV");
+    }
+
+    [Fact]
+    public async Task FailedEditFile_TriedFromTheHistory_StillGoesBesideItsPhoto()
+    {
+        var photo = _phone.Add("IMG_0001.JPG", edits: [("IMG_0001.AAE", [1])]);
+        _phone.Errors[photo.EditFiles[0].SourcePath] = "Read error";
+        var session = await BackUpAsync();
+        var failures = await _database.Repository.GetFailuresAsync(session.Id);
+        _phone.Errors.Clear();
+        var settings = Settings;
+        settings.Rules.OrganizationMode = FileOrganizationMode.Flat;
+
+        await _engine.StartBackupAsync(Device, settings, failures.Select(failure => failure.File).ToList());
+
+        failures.Should().ContainSingle().Which.File.MediaType.Should().Be(MediaType.EditFile);
+        File.Exists(Path.Combine(MonthFolder, "IMG_0001.AAE")).Should().BeTrue();
+    }
+
     private Task<BackupSession> BackUpAsync() => _engine.StartBackupAsync(Device, Settings);
 
     private string[] SavedFiles() =>
@@ -680,16 +954,59 @@ public sealed class BackupEngineTests : IAsyncLifetime
 
         public int Transfers { get; private set; }
 
+        public bool IsAttached { get; set; } = true;
+
+        public Action? OnReconnect { get; set; }
+
+        /// <summary>Gets the names of the files in the order they were asked for, and each reconnection.</summary>
+        public List<string> Log { get; } = [];
+
+        public int OpenConnections { get; private set; }
+
+        public int TransfersWithoutConnection { get; private set; }
+
         /// <summary>Adds a file, or replaces the one at the same path.</summary>
-        public ScannedFile Add(string name, byte[]? content = null, long? listedSize = null, DateTime? created = null, string folder = "DCIM")
+        public ScannedFile Add(
+            string name,
+            byte[]? content = null,
+            long? listedSize = null,
+            DateTime? created = null,
+            string folder = "DCIM",
+            (string Name, byte[] Content)[]? edits = null)
         {
             content ??= Guid.NewGuid().ToByteArray();
-            var file = new ScannedFile(
-                $"/{folder}/{name}", name, listedSize ?? content.Length, created ?? new DateTime(2026, 10, 1, 12, 0, 0), null, MediaTypeHelper.DetermineMediaType(name));
+            var file = Describe(name, listedSize ?? content.Length);
+            if (edits != null)
+            {
+                file = file with { EditFiles = edits.Select(edit => Describe(edit.Name, edit.Content.Length)).ToList() };
+                foreach (var (edit, described) in edits.Zip(file.EditFiles))
+                {
+                    _contents[described.SourcePath] = edit.Content;
+                }
+            }
+
             _files.RemoveAll(existing => existing.SourcePath == file.SourcePath);
             _files.Add(file);
             _contents[file.SourcePath] = content;
             return file;
+
+            ScannedFile Describe(string fileName, long size) => new(
+                $"/{folder}/{fileName}", fileName, size, created ?? new DateTime(2026, 10, 1, 12, 0, 0), null, MediaTypeHelper.DetermineMediaType(fileName));
+        }
+
+        public void SetContent(ScannedFile file, byte[] content) => _contents[file.SourcePath] = content;
+
+        public IDisposable KeepConnected(string deviceUdid)
+        {
+            OpenConnections++;
+            return new Connection(() => OpenConnections--);
+        }
+
+        public Task<bool> ReconnectAsync(string deviceUdid, CancellationToken ct = default)
+        {
+            Log.Add("reconnect");
+            OnReconnect?.Invoke();
+            return Task.FromResult(IsAttached);
         }
 
         public async IAsyncEnumerable<ScannedFile> ScanMediaFilesAsync(
@@ -716,6 +1033,8 @@ public sealed class BackupEngineTests : IAsyncLifetime
             }
 
             Transfers++;
+            Log.Add(sourcePath.Split('/')[^1]);
+            TransfersWithoutConnection += OpenConnections == 0 ? 1 : 0;
             BeforeTransfer?.Invoke(Transfers);
             ct.ThrowIfCancellationRequested();
             if (Errors.TryGetValue(sourcePath, out string? error))
@@ -728,6 +1047,11 @@ public sealed class BackupEngineTests : IAsyncLifetime
             progress?.Report(_contents[sourcePath].Length);
             AfterTransfer?.Invoke();
             return new TransferResult(true, _contents[sourcePath].Length, null, TimeSpan.Zero);
+        }
+
+        private sealed class Connection(Action onDispose) : IDisposable
+        {
+            public void Dispose() => onDispose();
         }
     }
 }

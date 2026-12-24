@@ -49,6 +49,10 @@ public sealed partial class MainViewModel : ObservableObject
     private bool _isScanning;
 
     [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(HeroTitle))]
+    private bool _isRetrying;
+
+    [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HeroTitle), nameof(HeroText), nameof(PauseText))]
     private bool _isPaused;
 
@@ -149,7 +153,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     /// <summary>Gets the main status line.</summary>
     public string HeroTitle => IsBusy
-        ? IsPaused ? "Paused" : IsScanning ? "Looking for new photos and videos" : "Copying to your PC"
+        ? IsPaused ? "Paused" : IsScanning ? "Looking for new photos and videos" : IsRetrying ? "Trying failed files again" : "Copying to your PC"
         : Device?.Name ?? "Connect your iPhone or iPad";
 
     /// <summary>Gets the line under the main status.</summary>
@@ -325,6 +329,7 @@ public sealed partial class MainViewModel : ObservableObject
 
         IsBusy = true;
         IsScanning = selection == null;
+        IsRetrying = false;
         IsPaused = false;
         IsStopping = false;
         IsMessageOpen = false;
@@ -541,6 +546,7 @@ public sealed partial class MainViewModel : ObservableObject
             return;
         }
 
+        IsRetrying = progress.IsRetrying;
         ProgressPercent = progress.PercentComplete;
         FilesText = $"{progress.FilesCompleted:N0} of {Format.Files(progress.TotalFiles)}";
         BytesText = $"{Format.Size(progress.BytesCompleted)} of {Format.Size(progress.TotalBytes)}";

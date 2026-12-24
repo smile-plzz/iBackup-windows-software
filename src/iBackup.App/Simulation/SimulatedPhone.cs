@@ -15,7 +15,24 @@ using iBackup.Core.Services;
 public sealed class SimulatedPhone(ISettingsStore settings) : IDeviceMonitor, IMediaScanner, IFileTransferService
 {
     private const int FileCount = 90;
+
+    /// <summary>Fails on the first try, and works when the backup tries it again.</summary>
     private const string FailsOnce = "IMG_0013.JPG";
+
+    /// <summary>Always arrives empty, like an original that is only in iCloud.</summary>
+    private const string AlwaysEmpty = "IMG_0016.JPG";
+
+    /// <summary>Always arrives cut off.</summary>
+    private const string CutOff = "IMG_0018.JPG";
+
+    /// <summary>Arrives complete but smaller than listed, like a file that iOS converts.</summary>
+    private const string Converted = "IMG_0019.JPG";
+
+    /// <summary>Is another picture from the first scan after it was copied.</summary>
+    private const string EditedLater = "IMG_0021.JPG";
+
+    /// <summary>Has an edit file beside it.</summary>
+    private const string WithEditFile = "IMG_0022.JPG";
 
     private static readonly DeviceInfo Phone = new(
         "simulated-iphone", "Test iPhone", "iPhone 15", "18.1", 128L << 30, 81L << 30, true);
@@ -59,7 +76,8 @@ public sealed class SimulatedPhone(ISettingsStore settings) : IDeviceMonitor, IM
     /// <inheritdoc/>
     public async IAsyncEnumerable<ScannedFile> ScanMediaFilesAsync(DeviceInfo device, [EnumeratorCancellation] CancellationToken ct = default)
     {
-        foreach (var (file, _) in _files.Values)
+        EditCopiedPhoto();
+        foreach (var file in _files.Values.Select(entry => entry.File).Where(file => file.MediaType != MediaType.EditFile).ToList())
         {
             await Task.Delay(15, ct);
             yield return file;
@@ -67,10 +85,20 @@ public sealed class SimulatedPhone(ISettingsStore settings) : IDeviceMonitor, IM
     }
 
     /// <inheritdoc/>
-    public Task<int> GetMediaCountAsync(DeviceInfo device, CancellationToken ct = default) => Task.FromResult(_files.Count);
+    public Task<int> GetMediaCountAsync(DeviceInfo device, CancellationToken ct = default) => Task.FromResult(FileCount);
 
     /// <inheritdoc/>
     public Task<bool> IsAccessibleAsync(DeviceInfo device) => Task.FromResult(_isConnected);
+
+    /// <inheritdoc/>
+    public IDisposable KeepConnected(string deviceUdid) => Stream.Null; // There is no connection to close.
+
+    /// <inheritdoc/>
+    public async Task<bool> ReconnectAsync(string deviceUdid, CancellationToken ct = default)
+    {
+        await Task.Delay(1000, ct);
+        return _isConnected;
+    }
 
     /// <inheritdoc/>
     public async Task<TransferResult> TransferFileAsync(
@@ -80,7 +108,7 @@ public sealed class SimulatedPhone(ISettingsStore settings) : IDeviceMonitor, IM
         if (sourcePath.EndsWith(FailsOnce, StringComparison.Ordinal) && !_hasFailed)
         {
             _hasFailed = true;
-            return new TransferResult(false, 0, "The device stopped sending this file (simulated).", TimeSpan.Zero);
+            return new TransferResult(false, 0, DeviceErrors.NotSent, TimeSpan.Zero);
         }
 
         if (!destinationPath.StartsWith(AppPaths.DataDirectory, StringComparison.OrdinalIgnoreCase))
@@ -89,6 +117,16 @@ public sealed class SimulatedPhone(ISettingsStore settings) : IDeviceMonitor, IM
         }
 
         byte[] bytes = _files[sourcePath].Bytes;
+        if (sourcePath.EndsWith(AlwaysEmpty, StringComparison.Ordinal))
+        {
+            await Task.Delay(1000, ct);
+            bytes = [];
+        }
+        else if (sourcePath.EndsWith(CutOff, StringComparison.Ordinal))
+        {
+            bytes = bytes[..(bytes.Length / 2)];
+        }
+
         Directory.CreateDirectory(Path.GetDirectoryName(destinationPath)!);
         await File.WriteAllBytesAsync(destinationPath, bytes, ct);
         progress?.Report(bytes.Length);
@@ -111,10 +149,37 @@ public sealed class SimulatedPhone(ISettingsStore settings) : IDeviceMonitor, IM
             byte[] bytes = extension is ".MOV" or ".DNG" ? new byte[random.Next(500_000, 4_000_000)] : CreateImage(i, extension);
             var date = DateTime.Today.AddDays(-(FileCount - i) * 5).AddHours(random.Next(8, 21)).AddMinutes(random.Next(60));
             string path = $@"\Internal Storage\DCIM\100APPLE\{name}";
-            files[path] = (new ScannedFile(path, name, bytes.Length, date, date, MediaTypeHelper.DetermineMediaType(name)), bytes);
+            long listedSize = name == Converted ? bytes.Length * 2 : bytes.Length;
+            var file = new ScannedFile(path, name, listedSize, date, date, MediaTypeHelper.DetermineMediaType(name));
+            if (name == WithEditFile)
+            {
+                byte[] edits = "<plist version=\"1.0\"><dict><key>adjustmentFormatIdentifier</key><string>com.apple.photo</string></dict></plist>"u8.ToArray();
+                string editPath = Path.ChangeExtension(path, ".AAE");
+                var edit = new ScannedFile(editPath, Path.GetFileName(editPath), edits.Length, date, date, MediaType.EditFile);
+                files[editPath] = (edit, edits);
+                file = file with { EditFiles = [edit] };
+            }
+
+            files[path] = (file, bytes);
         }
 
         return files;
+    }
+
+    /// <summary>
+    /// Changes one photo once its first version is in the backup folder, also after a restart.
+    /// </summary>
+    private void EditCopiedPhoto()
+    {
+        string folder = settings.Resolve(Phone.Udid).DestinationPath;
+        if (!Directory.Exists(folder) || !Directory.EnumerateFiles(folder, EditedLater, SearchOption.AllDirectories).Any())
+        {
+            return;
+        }
+
+        string path = _files.Keys.First(key => key.EndsWith(EditedLater, StringComparison.Ordinal));
+        byte[] edited = CreateImage(2100, ".JPG");
+        _files[path] = (_files[path].File with { FileSize = edited.Length }, edited);
     }
 
     private static byte[] CreateImage(int number, string extension)
