@@ -20,9 +20,23 @@
             <StackPanel>
                 <TextBlock Text="Library" Style="{StaticResource PageTitleStyle}" />
                 <TextBlock Text="{x:Bind ViewModel.Summary, Mode=OneWay}" Style="{StaticResource SupportingTextStyle}" AutomationProperties.LiveSetting="Polite" />
+                <TextBlock Text="{x:Bind SecondCopy.Line, Mode=OneWay}" Style="{StaticResource CaptionStyle}"
+                           Visibility="{x:Bind h:Show.If(SecondCopy.IsOn), Mode=OneWay}" />
             </StackPanel>
-            <Button Grid.Column="1" Content="Verify backup" Click="Verify_Click" VerticalAlignment="Top"
-                    ToolTipService.ToolTip="Check that saved files are still there and unchanged" />
+            <DropDownButton Grid.Column="1" Content="Manage" VerticalAlignment="Top" ToolTipService.ToolTip="Check and tidy up your backup">
+                <DropDownButton.Flyout>
+                    <MenuFlyout Placement="BottomEdgeAlignedRight">
+                        <MenuFlyoutItem Text="Verify backup" Click="Verify_Click"
+                                        ToolTipService.ToolTip="Check that saved files are still there and unchanged" />
+                        <MenuFlyoutItem Text="Find moved files" Click="Relink_Click"
+                                        ToolTipService.ToolTip="Tell iBackup where your files are after you moved them" />
+                        <MenuFlyoutItem Text="Review duplicates" Click="Duplicates_Click"
+                                        ToolTipService.ToolTip="Find identical files and keep one of each" />
+                        <MenuFlyoutItem Text="Safe to delete report" Click="SafeToDelete_Click"
+                                        ToolTipService.ToolTip="See which files on your phone have a checked copy on this PC" />
+                    </MenuFlyout>
+                </DropDownButton.Flyout>
+            </DropDownButton>
         </Grid>
 
         <ScrollViewer Grid.Row="1" HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">

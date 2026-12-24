@@ -17,6 +17,12 @@ public interface IManifestRepository
     Task<bool> IsFileBackedUpAsync(string deviceUdid, ScannedFile file);
 
     /// <summary>
+    /// Finds the complete records that <see cref="IsFileBackedUpAsync"/> recognizes a device file by, whether or not
+    /// their PC files still exist.
+    /// </summary>
+    Task<List<BackupFileRecord>> FindCopiesAsync(string deviceUdid, ScannedFile file);
+
+    /// <summary>
     /// Adds the record for one file, or updates the one with the same device, path, capture date, and listed size.
     /// </summary>
     Task RecordBackupAsync(BackupFileRecord record);
@@ -26,6 +32,15 @@ public interface IManifestRepository
 
     /// <summary>Marks every record of a PC file as missing, so the file is copied again.</summary>
     Task MarkMissingAsync(string destPath);
+
+    /// <summary>
+    /// Points records to other PC files, and marks them complete. Either every record changes, or none does. A record
+    /// that changed in the meantime is left alone.
+    /// </summary>
+    /// <param name="moves">The records as they were read, with their new paths.</param>
+    /// <param name="filesMoved">True when the files themselves moved, so what is known about their second copies moves along.</param>
+    /// <param name="ct">Cancels the change, and undoes it.</param>
+    Task MoveRecordsAsync(IReadOnlyCollection<RecordMove> moves, bool filesMoved, CancellationToken ct = default);
 
     /// <summary>Removes records that are not complete, so their files are copied again.</summary>
     Task CleanupPartialRecordsAsync(string deviceUdid);
@@ -41,6 +56,15 @@ public interface IManifestRepository
 
     /// <summary>Finds complete records of the same photo: same device, path, name, and capture date, newest first.</summary>
     Task<List<BackupFileRecord>> FindVersionsAsync(BackupFileRecord record);
+
+    /// <summary>Reads every complete record, oldest first. Records marked as missing are optional.</summary>
+    Task<List<BackupFileRecord>> GetRecordsAsync(bool includeMissing = false);
+
+    /// <summary>Reads what was copied to a second folder.</summary>
+    Task<List<SecondCopyRecord>> GetSecondCopiesAsync(string folder);
+
+    /// <summary>Remembers the second copy of a PC file, instead of the one known before.</summary>
+    Task SaveSecondCopyAsync(string folder, SecondCopyRecord copy);
 
     /// <summary>
     /// Finds complete records of photos and videos that a device keeps in one folder under one name, newest first.

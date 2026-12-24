@@ -177,13 +177,39 @@ public sealed class StorageTests : IDisposable
         });
         (await Repository.GetBackupHistoryAsync()).Should().ContainSingle()
             .Which.Should().BeEquivalentTo(new { Id = 1, NewFiles = 2, ReplacedFiles = 0, IdenticalFiles = 0 });
-        Directory.GetFiles(_database.Folder, "*.bak").Should().ContainSingle().Which.Should().EndWith(".before-v4-from-v3.bak");
+        Directory.GetFiles(_database.Folder, "*.bak").Should().ContainSingle().Which.Should().EndWith(".before-v5-from-v3.bak");
 
         // Another photo at the same path gets its own record, with a new id.
         var reused = files[0];
         reused.CreationDate = new DateTime(2026, 11, 1);
         await Repository.RecordBackupAsync(reused);
         reused.Id.Should().Be(10);
+    }
+
+    [Fact]
+    public async Task UpgradeFromVersion4_AddsTheSecondCopyTable_AndKeepsEverything()
+    {
+        // Version 4 is the current schema without that table.
+        var store = await CreateStoreAsync();
+        await store.UpdateAsync(preferences => preferences.Theme = AppTheme.Dark);
+        await AddFileAsync("IMG_0001.JPG", DateTime.Now, MediaType.Photo);
+        await using (var connection = new SqliteConnection($"Data Source={_database.DatabasePath}"))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText = "DROP TABLE second_copies; PRAGMA user_version = 4;";
+            await command.ExecuteNonQueryAsync();
+        }
+
+        var reopened = await CreateStoreAsync();
+
+        reopened.Preferences.Should().BeEquivalentTo(store.Preferences);
+        reopened.Preferences.SecondCopyPath.Should().BeNull();
+        (await Repository.GetRecordsAsync()).Should().ContainSingle();
+        var copy = new SecondCopyRecord(@"D:\a.jpg", DateTime.UtcNow, "a.jpg", 5, "abc", "photo", 5);
+        await Repository.SaveSecondCopyAsync(@"E:\Copy", copy);
+        (await Repository.GetSecondCopiesAsync(@"e:\copy")).Should().Equal(copy);
+        Directory.GetFiles(_database.Folder, "*.bak").Should().ContainSingle().Which.Should().EndWith(".before-v5-from-v4.bak");
     }
 
     [Fact]

@@ -1,0 +1,72 @@
+<Page
+    x:Class="iBackup.App.Views.SafeToDeletePage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:h="using:iBackup.App.Helpers"
+    xmlns:vm="using:iBackup.App.ViewModels">
+
+    <ListView ItemsSource="{x:Bind ViewModel.Rows, Mode=OneWay}" SelectionMode="None" Padding="{StaticResource PageMargin}" AutomationProperties.Name="Files">
+        <ListView.ItemContainerStyle>
+            <Style TargetType="ListViewItem" BasedOn="{StaticResource DefaultListViewItemStyle}">
+                <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+                <Setter Property="MaxWidth" Value="880" />
+            </Style>
+        </ListView.ItemContainerStyle>
+        <ListView.Header>
+            <StackPanel MaxWidth="880" Spacing="{StaticResource PageSpacing}" Margin="0,0,0,8">
+                <TextBlock Text="Safe to delete report" Style="{StaticResource PageTitleStyle}" />
+                <TextBlock Style="{StaticResource SupportingTextStyle}"
+                           Text="Shows which photos and videos on your phone have a checked, complete copy on this PC. iBackup never deletes anything from your phone." />
+                <InfoBar x:Name="Message" IsClosable="False" Visibility="Collapsed" />
+                <InfoBar IsOpen="{x:Bind h:Show.HasText(ViewModel.Error), Mode=OneWay}" IsClosable="False" Severity="Error"
+                         Visibility="{x:Bind h:Show.IfText(ViewModel.Error), Mode=OneWay}"
+                         Title="The report could not be made" Message="{x:Bind ViewModel.Error, Mode=OneWay}" />
+                <Border Style="{StaticResource SurfaceCardStyle}" Visibility="{x:Bind h:Show.If(ViewModel.IsBusy), Mode=OneWay}">
+                    <StackPanel Spacing="12">
+                        <TextBlock Text="{x:Bind ViewModel.BusyText, Mode=OneWay}" TextWrapping="Wrap" />
+                        <ProgressBar IsIndeterminate="{x:Bind ViewModel.IsScanning, Mode=OneWay}" Value="{x:Bind ViewModel.Percent, Mode=OneWay}"
+                                     AutomationProperties.Name="Report progress" />
+                        <TextBlock Text="Every copy is read completely, so this can take a while. Leave this page to stop." Style="{StaticResource CaptionStyle}" />
+                    </StackPanel>
+                </Border>
+
+                <StackPanel Spacing="{StaticResource PageSpacing}" Visibility="{x:Bind h:Show.If(ViewModel.IsReady), Mode=OneWay}">
+                    <InfoBar IsOpen="True" IsClosable="False" Severity="Warning" Title="Before you delete anything on the phone"
+                             Message="If iCloud Photos is on, deleting a photo on the phone also deletes it from iCloud and from your other devices. One copy on this PC is then the only copy left, and one copy is not a backup. Keep a second copy on another drive first." />
+                    <Border Style="{StaticResource SurfaceCardStyle}">
+                        <StackPanel Spacing="12">
+                            <TextBlock Text="{x:Bind ViewModel.Summary, Mode=OneWay}" Style="{StaticResource SectionTitleStyle}" AutomationProperties.LiveSetting="Polite" />
+                            <StackPanel Spacing="4" Visibility="{x:Bind h:Show.IfText(ViewModel.LeftOut), Mode=OneWay}">
+                                <TextBlock Text="Left out" Style="{StaticResource BodyStrongTextBlockStyle}" />
+                                <TextBlock Text="{x:Bind ViewModel.LeftOut, Mode=OneWay}" Style="{StaticResource SupportingTextStyle}" />
+                            </StackPanel>
+                            <Button Content="Export CSV" Click="Export_Click" />
+                        </StackPanel>
+                    </Border>
+                    <ComboBox SelectedIndex="{x:Bind ViewModel.ListIndex, Mode=TwoWay}" AutomationProperties.Name="Files to show" MinWidth="220">
+                        <x:String>Files with a checked copy</x:String>
+                        <x:String>Files that are left out</x:String>
+                    </ComboBox>
+                </StackPanel>
+            </StackPanel>
+        </ListView.Header>
+        <ListView.ItemTemplate>
+            <DataTemplate x:DataType="vm:SafeToDeleteRow">
+                <Grid ColumnSpacing="16" Padding="0,6">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel>
+                        <TextBlock Text="{x:Bind Name}" TextTrimming="CharacterEllipsis" />
+                        <TextBlock Text="{x:Bind Details}" Style="{StaticResource CaptionStyle}" />
+                    </StackPanel>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock Text="{x:Bind Date}" Style="{StaticResource CaptionStyle}" HorizontalAlignment="Right" />
+                        <TextBlock Text="{x:Bind Size}" Style="{StaticResource CaptionStyle}" HorizontalAlignment="Right" />
+                    </StackPanel>
+                </Grid>
+            </DataTemplate>
+        </ListView.ItemTemplate>
+    </ListView>
+</Page>

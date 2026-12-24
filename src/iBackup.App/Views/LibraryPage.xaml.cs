@@ -14,12 +14,17 @@ public sealed partial class LibraryPage : Page, ISearchablePage
     public LibraryPage()
     {
         ViewModel = App.GetService<LibraryViewModel>();
+        SecondCopy = App.GetService<SecondCopyViewModel>();
         InitializeComponent();
+        Unloaded += (_, _) => Bindings.StopTracking();
         Loaded += async (_, _) => await ViewModel.LoadAsync();
     }
 
     /// <summary>Gets the page state.</summary>
     public LibraryViewModel ViewModel { get; }
+
+    /// <summary>Gets the state of the second copy, which outlives the page.</summary>
+    public SecondCopyViewModel SecondCopy { get; }
 
     /// <inheritdoc/>
     public void FocusSearch() => SearchBox.Focus(FocusState.Keyboard);
@@ -64,8 +69,26 @@ public sealed partial class LibraryPage : Page, ISearchablePage
     {
         if (App.MainWindow is { } window)
         {
-            await window.ShowDialogAsync(new VerifyDialog(ViewModel.Verifier));
+            var result = await window.ShowDialogAsync(new VerifyDialog(ViewModel.Verifier));
+            if (result == ContentDialogResult.Secondary)
+            {
+                await window.ShowDialogAsync(new RelinkDialog());
+            }
+
             await ViewModel.ReloadAsync();
         }
     }
+
+    private async void Relink_Click(object sender, RoutedEventArgs e)
+    {
+        if (App.MainWindow is { } window)
+        {
+            await window.ShowDialogAsync(new RelinkDialog());
+            await ViewModel.ReloadAsync();
+        }
+    }
+
+    private void Duplicates_Click(object sender, RoutedEventArgs e) => App.MainWindow?.Open(typeof(DuplicatesPage));
+
+    private void SafeToDelete_Click(object sender, RoutedEventArgs e) => App.MainWindow?.Open(typeof(SafeToDeletePage));
 }

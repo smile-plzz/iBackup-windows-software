@@ -45,6 +45,16 @@ public sealed class ManifestRepository : IManifestRepository
     /// <inheritdoc/>
     public async Task<bool> IsFileBackedUpAsync(string deviceUdid, ScannedFile file)
     {
+        var matches = await FindCopiesAsync(deviceUdid, file);
+
+        // Someone who deletes a copy on the PC does not want it back on every backup, so this device's own record is
+        // enough. A record from another device id counts only while its file is really there.
+        return matches.Exists(match => match.DeviceUdid == deviceUdid) || matches.Exists(match => File.Exists(match.DestPath));
+    }
+
+    /// <inheritdoc/>
+    public Task<List<BackupFileRecord>> FindCopiesAsync(string deviceUdid, ScannedFile file)
+    {
         ArgumentException.ThrowIfNullOrWhiteSpace(deviceUdid);
         ArgumentNullException.ThrowIfNull(file);
 
@@ -53,21 +63,14 @@ public sealed class ManifestRepository : IManifestRepository
             ? "creation_date = @creation_date AND (file_size = @file_size OR source_size = @file_size)"
             : "device_udid = @device_udid AND source_path = @source_path";
 
-        var matches = await QueryAsync(
-            $"""
-            SELECT device_udid, dest_path FROM backed_up_files
-            WHERE file_name = @file_name AND LOWER(status) = 'complete' AND {identity};
-            """,
-            reader => (Device: reader.GetString(0), Path: reader.GetString(1)),
+        return QueryAsync(
+            $"SELECT {FileColumns} FROM backed_up_files WHERE file_name = @file_name AND LOWER(status) = 'complete' AND {identity};",
+            ParseFile,
             ("@device_udid", deviceUdid),
             ("@file_name", file.FileName),
             ("@file_size", file.FileSize),
             ("@creation_date", Format(file.CreationDate)),
             ("@source_path", file.SourcePath));
-
-        // Someone who deletes a copy on the PC does not want it back on every backup, so this device's own record is
-        // enough. A record from another device id counts only while its file is really there.
-        return matches.Exists(match => match.Device == deviceUdid) || matches.Exists(match => File.Exists(match.Path));
     }
 
     /// <inheritdoc/>
@@ -103,6 +106,33 @@ public sealed class ManifestRepository : IManifestRepository
     public Task MarkMissingAsync(string destPath) => ExecuteAsync(
         "UPDATE backed_up_files SET status = 'Missing' WHERE dest_path = @path COLLATE NOCASE AND LOWER(status) = 'complete';",
         ("@path", destPath));
+
+    /// <inheritdoc/>
+    public async Task MoveRecordsAsync(IReadOnlyCollection<RecordMove> moves, bool filesMoved, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(moves);
+        await using var connection = ManifestDatabase.GetConnection();
+        await connection.OpenAsync(ct);
+        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync(ct);
+        foreach (var move in moves)
+        {
+            ct.ThrowIfCancellationRequested();
+            (string, object?)[] parameters = [("@id", move.Record.Id), ("@old", move.Record.DestPath), ("@new", move.NewPath)];
+            await using var update = CreateCommand(
+                connection, "UPDATE backed_up_files SET dest_path = @new, status = 'Complete' WHERE id = @id AND dest_path = @old;", parameters);
+            update.Transaction = transaction;
+            await update.ExecuteNonQueryAsync(ct);
+            if (filesMoved)
+            {
+                await using var follow = CreateCommand(
+                    connection, "UPDATE OR IGNORE second_copies SET main_path = @new WHERE main_path = @old;", parameters);
+                follow.Transaction = transaction;
+                await follow.ExecuteNonQueryAsync(ct);
+            }
+        }
+
+        await transaction.CommitAsync(ct);
+    }
 
     /// <inheritdoc/>
     public async Task CleanupPartialRecordsAsync(string deviceUdid)
@@ -141,6 +171,43 @@ public sealed class ManifestRepository : IManifestRepository
             $"SELECT {FileColumns} FROM backed_up_files WHERE {SameSource} AND LOWER(status) = 'complete' ORDER BY id DESC;",
             ParseFile,
             SourceParameters(record));
+    }
+
+    /// <inheritdoc/>
+    public Task<List<BackupFileRecord>> GetRecordsAsync(bool includeMissing = false) => QueryAsync(
+        $"SELECT {FileColumns} FROM backed_up_files WHERE LOWER(status) IN ('complete', {(includeMissing ? "'missing'" : "'complete'")}) ORDER BY id;",
+        ParseFile);
+
+    /// <inheritdoc/>
+    public Task<List<SecondCopyRecord>> GetSecondCopiesAsync(string folder) => QueryAsync(
+        "SELECT main_path, main_modified, copy_path, file_size, sha256_hash, photo, source_size FROM second_copies WHERE folder = @folder;",
+        reader => new SecondCopyRecord(
+            reader.GetString(0),
+            new DateTime(reader.GetInt64(1), DateTimeKind.Utc),
+            reader.GetString(2),
+            reader.GetInt64(3),
+            reader.GetString(4),
+            reader.GetString(5),
+            reader.GetInt64(6)),
+        ("@folder", folder));
+
+    /// <inheritdoc/>
+    public Task SaveSecondCopyAsync(string folder, SecondCopyRecord copy)
+    {
+        ArgumentNullException.ThrowIfNull(copy);
+        return ExecuteAsync(
+            """
+            INSERT OR REPLACE INTO second_copies (folder, main_path, main_modified, copy_path, file_size, sha256_hash, photo, source_size)
+            VALUES (@folder, @main_path, @main_modified, @copy_path, @file_size, @sha256_hash, @photo, @source_size);
+            """,
+            ("@folder", folder),
+            ("@main_path", copy.MainPath),
+            ("@main_modified", copy.MainModifiedUtc.Ticks),
+            ("@copy_path", copy.CopyPath),
+            ("@file_size", copy.FileSize),
+            ("@sha256_hash", copy.Sha256Hash),
+            ("@photo", copy.Photo),
+            ("@source_size", copy.SourceSize));
     }
 
     /// <inheritdoc/>

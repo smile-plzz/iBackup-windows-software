@@ -9,7 +9,7 @@ using Microsoft.Data.Sqlite;
 public static class ManifestDatabase
 {
     /// <summary>The schema version written by this release.</summary>
-    public const int SchemaVersion = 4;
+    public const int SchemaVersion = 5;
 
     private const string DatabaseFileName = "manifest.db";
 
@@ -65,6 +65,18 @@ public static class ManifestDatabase
         CREATE TABLE IF NOT EXISTS app_state (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS second_copies (
+            folder TEXT NOT NULL COLLATE NOCASE,
+            main_path TEXT NOT NULL COLLATE NOCASE,
+            main_modified INTEGER NOT NULL,
+            copy_path TEXT NOT NULL,
+            file_size INTEGER NOT NULL,
+            sha256_hash TEXT NOT NULL,
+            photo TEXT NOT NULL,
+            source_size INTEGER NOT NULL,
+            PRIMARY KEY (folder, main_path)
         );
         """;
 
@@ -127,13 +139,13 @@ public static class ManifestDatabase
 
         using var transaction = connection.BeginTransaction();
         Execute(connection, transaction, CreateTablesSql);
-        if (isUpgrade)
+        if (isUpgrade && version < 4)
         {
             AddColumn(connection, transaction, "backed_up_files", "source_size", "INTEGER NOT NULL DEFAULT 0");
             AddColumn(connection, transaction, "backed_up_files", "session_id", "INTEGER");
             RebuildFilesTable(connection, transaction);
         }
-        else
+        else if (!isUpgrade)
         {
             Execute(connection, transaction, CreateFilesTableSql);
         }

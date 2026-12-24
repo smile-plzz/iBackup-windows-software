@@ -34,7 +34,9 @@ public sealed partial class SettingsPage : Page, ISearchablePage
     public SettingsPage()
     {
         ViewModel = App.GetService<SettingsViewModel>();
+        SecondCopy = App.GetService<SecondCopyViewModel>();
         InitializeComponent();
+        Unloaded += (_, _) => Bindings.StopTracking();
 
         // The order matches FileOrganizationMode.
         LayoutBox.ItemsSource = new[] { "Year and month", "Year, month, and day", "One folder", "Custom" };
@@ -45,6 +47,9 @@ public sealed partial class SettingsPage : Page, ISearchablePage
 
     /// <summary>Gets the page state.</summary>
     public SettingsViewModel ViewModel { get; }
+
+    /// <summary>Gets the state of the second copy, which outlives the page.</summary>
+    public SecondCopyViewModel SecondCopy { get; }
 
     /// <inheritdoc/>
     public void FocusSearch() => SearchBox.Focus(FocusState.Keyboard);
@@ -98,6 +103,14 @@ public sealed partial class SettingsPage : Page, ISearchablePage
         if (await FileDialogs.PickFolderAsync() is { } path)
         {
             await ViewModel.SetDestinationAsync(path);
+        }
+    }
+
+    private async void ChooseSecondFolder_Click(object sender, RoutedEventArgs e)
+    {
+        if (await FileDialogs.PickFolderAsync() is { } path && await SecondCopy.ChooseAsync(path) is { } problem)
+        {
+            ShowMessage("This folder cannot hold the second copy", problem, InfoBarSeverity.Warning);
         }
     }
 

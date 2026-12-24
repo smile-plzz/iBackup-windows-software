@@ -86,7 +86,8 @@ public sealed partial class VerifyDialog : ContentDialog
 
         if (report.Missing.Count > 0)
         {
-            PrimaryButtonText = "Copy missing files next time";
+            PrimaryButtonText = "Copy them next time";
+            SecondaryButtonText = "Find moved files";
         }
     }
 
