@@ -64,6 +64,7 @@ public partial class App : Application
         {
             await GetService<MainViewModel>().StopForExitAsync();
             GetService<IBackupSchedulerService>().Stop();
+            await GetService<SecondCopyService>().StopAsync();
             await Task.Run(GetService<ILocalWirelessServer>().StopAsync);
             await Task.Run(GetService<IDeviceMonitor>().StopMonitoringAsync);
         }
@@ -134,6 +135,9 @@ public partial class App : Application
                 "iBackup cannot detect devices", "Restart iBackup. If this continues, restart Windows.", InfoBarSeverity.Error);
         }
 
+        // The view model comes first, so it also hears about an update that continues right away.
+        GetService<SecondCopyViewModel>();
+        await GetService<SecondCopyService>().StartAsync(GetService<IBackupEngine>(), GetService<ILocalWirelessServer>());
         GetService<IBackupSchedulerService>().Start();
         if (GetService<ISettingsStore>().Preferences.WirelessAutoStart)
         {
@@ -174,17 +178,25 @@ public partial class App : Application
             services.AddSingleton<IBackupSchedulerService, BackupSchedulerService>();
             services.AddSingleton<ILocalWirelessServer, LocalWirelessServer>();
             services.AddSingleton<BackupVerifier>();
+            services.AddSingleton<BackupRelinker>();
+            services.AddSingleton<DuplicateFinder>();
+            services.AddSingleton<SafeToDeleteChecker>();
+            services.AddSingleton<SecondCopier>();
+            services.AddSingleton<SecondCopyService>();
             AddDeviceServices(services);
 
             services.AddSingleton<AppearanceService>();
             services.AddSingleton<Notifier>();
             services.AddSingleton<MainViewModel>();
             services.AddSingleton<WirelessViewModel>();
+            services.AddSingleton<SecondCopyViewModel>();
             services.AddTransient<SettingsViewModel>();
             services.AddTransient<HistoryViewModel>();
             services.AddTransient<SessionViewModel>();
             services.AddTransient<PreviewViewModel>();
             services.AddTransient<LibraryViewModel>();
+            services.AddTransient<DuplicatesViewModel>();
+            services.AddTransient<SafeToDeleteViewModel>();
             services.AddSingleton<MainWindow>();
         })
         .Build();

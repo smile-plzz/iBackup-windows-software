@@ -48,6 +48,42 @@
                     </StackPanel>
                 </Border>
 
+                <!-- Second copy -->
+                <Border Tag="secondcopy" Style="{StaticResource SurfaceCardStyle}">
+                    <StackPanel>
+                        <TextBlock Text="Second copy" Style="{StaticResource SectionTitleStyle}" Margin="0,0,0,12" />
+                        <controls:SettingRow Header="Second folder" Description="{x:Bind SecondCopy.FolderText, Mode=OneWay}"
+                                             Keywords="mirror external drive usb backup copy redundancy">
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <Button Content="{x:Bind SecondCopy.ChooseText, Mode=OneWay}" Click="ChooseSecondFolder_Click" />
+                                <Button Content="Turn off" Command="{x:Bind SecondCopy.TurnOffCommand}"
+                                        Visibility="{x:Bind h:Show.If(SecondCopy.IsOn), Mode=OneWay}" />
+                            </StackPanel>
+                        </controls:SettingRow>
+                        <controls:SettingRow Header="This folder is on the same drive as your backup" Keywords="second copy warning"
+                                             Description="If that drive fails, both copies are lost. A folder on another drive is safer."
+                                             IsRelevant="{x:Bind SecondCopy.IsOnSameDrive, Mode=OneWay}">
+                            <FontIcon Glyph="&#xE7BA;" FontSize="18" Foreground="{ThemeResource SystemFillColorCautionBrush}" />
+                        </controls:SettingRow>
+                        <controls:SettingRow Header="Status" Description="{x:Bind SecondCopy.StatusText, Mode=OneWay}" Keywords="second copy update"
+                                             IsRelevant="{x:Bind SecondCopy.IsOn, Mode=OneWay}">
+                            <Grid>
+                                <Button Content="Update second copy" Command="{x:Bind SecondCopy.UpdateCommand}"
+                                        Visibility="{x:Bind h:Show.If(SecondCopy.CanUpdate), Mode=OneWay}" />
+                                <Button Content="Cancel" Command="{x:Bind SecondCopy.CancelCommand}"
+                                        Visibility="{x:Bind h:Show.If(SecondCopy.IsRunning), Mode=OneWay}" />
+                            </Grid>
+                        </controls:SettingRow>
+                        <controls:SettingRow Header="Progress" Description="{x:Bind SecondCopy.CurrentFile, Mode=OneWay}" Stacked="True" Keywords="second copy"
+                                             IsRelevant="{x:Bind SecondCopy.IsRunning, Mode=OneWay}">
+                            <ProgressBar Value="{x:Bind SecondCopy.Percent, Mode=OneWay}" IsIndeterminate="{x:Bind SecondCopy.IsComparing, Mode=OneWay}"
+                                         AutomationProperties.Name="Second copy progress" />
+                        </controls:SettingRow>
+                        <controls:SettingRow Header="How it works" Keywords="second copy"
+                                             Description="Updated after each backup, in the background. New versions replace old ones there. Files you delete from the backup folder stay in the second copy." />
+                    </StackPanel>
+                </Border>
+
                 <!-- Files -->
                 <Border Tag="files" Style="{StaticResource SurfaceCardStyle}">
                     <StackPanel>
