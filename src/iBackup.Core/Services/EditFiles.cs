@@ -53,6 +53,6 @@ public static partial class EditFiles
     [GeneratedRegex(@"^(IMG_|[A-Z]{4})E(\d{4,})$", RegexOptions.IgnoreCase)]
     private static partial Regex EditedPhotoRegex();
 
-    [GeneratedRegex(@"^(IMG_)O(\d+)$", RegexOptions.IgnoreCase)]
+    [GeneratedRegex(@"^(IMG_|[A-Z]{4})O(\d+)$", RegexOptions.IgnoreCase)]
     private static partial Regex FirstEditsRegex();
 }

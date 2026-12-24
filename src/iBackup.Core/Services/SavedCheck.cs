@@ -34,8 +34,15 @@ internal sealed class SavedCheck(IManifestRepository repository)
         foreach (var copy in await repository.FindCopiesAsync(deviceUdid, file))
         {
             bool isConnected = IsConnected(copy.DestPath);
-            if (isConnected && File.Exists(copy.DestPath))
+            var saved = new FileInfo(copy.DestPath);
+            if (isConnected && saved.Exists)
             {
+                // An empty file is certainly not what was saved. Any other difference can be an edit, so only Verify shows it.
+                if (saved.Length == 0)
+                {
+                    continue;
+                }
+
                 if (await IsWholeAsync(copy) is not { } isWhole)
                 {
                     state = SavedState.Unreachable;
@@ -63,7 +70,8 @@ internal sealed class SavedCheck(IManifestRepository repository)
         copy.FileSize > 0 && (copy.IsChecked || copy.FileSize >= copy.SourceSize);
 
     /// <summary>
-    /// Checks a smaller copy once, and remembers when it is complete after all because iOS converted it.
+    /// Checks a smaller copy once, and remembers when it is complete after all because iOS converted it. Another file that took
+    /// its place proves nothing.
     /// </summary>
     /// <returns>Null when the file cannot be read now.</returns>
     private async Task<bool?> IsWholeAsync(BackupFileRecord copy)
@@ -75,7 +83,9 @@ internal sealed class SavedCheck(IManifestRepository repository)
 
         try
         {
-            if (MediaFileCheck.Check(copy.DestPath) != FileCheck.Complete)
+            if (new FileInfo(copy.DestPath).Length != copy.FileSize
+                || MediaFileCheck.Check(copy.DestPath) != FileCheck.Complete
+                || (copy.Sha256Hash != null && await BackupEngine.ComputeFileHashAsync(copy.DestPath) != copy.Sha256Hash))
             {
                 return false;
             }

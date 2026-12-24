@@ -158,7 +158,9 @@ public sealed class SafeToDeleteTests : IAsyncLifetime
         var cutOff = await AddBytesAsync("cut.jpg", SampleFiles.Jpeg[..^2], listedSize: 300);
         var notJudged = await AddBytesAsync("other.gif", new byte[500], listedSize: 300);
 
-        var items = await CheckAsync(Listed(unknownSize), Listed(empty), Listed(cutOff), Listed(notJudged));
+        var keptAfterTwoTries = await AddBytesAsync("twice.gif", new byte[500], listedSize: 0);
+
+        var items = await CheckAsync(Listed(unknownSize), Listed(empty), Listed(cutOff), Listed(notJudged), Listed(keptAfterTwoTries));
 
         items.Should().OnlyContain(item => !item.IsSafe);
     }

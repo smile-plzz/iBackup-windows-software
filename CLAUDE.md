@@ -44,10 +44,12 @@ SavedCheck.cs and `FindCopiesAsync` answer the first question, `BackupEngine.Fin
 
 | Question | Yes, only when all of this is true |
 | --- | --- |
-| Is it saved? | Name, known capture date, and size (stored or listed) match a complete record. Without a known date: device, path, and size, if one is listed. Edit files: also the modification date, when both are known. The stored size is at least the listed one, or the PC file is checked (once, then remembered in `is_checked`). On another device id, the PC file must exist. |
-| May it be kept? | It is not empty. Size as listed: yes. Larger: checked, or of a type that cannot be judged. Smaller: checked, and it arrived twice with that size. No listed size: checked. |
-| May it replace the older version? | Same device, path, name, and known capture date. The new file is as large as listed, or larger and checked. It is not older, and not smaller unless it is newer or an edit (`IMG_E0001`, `CFQVE5322`, .AAE). The old PC file matches its record, and no other photo uses it. The new file is flushed to disk and on record before the old one is recycled. Otherwise keep both (`-1`, `-2`). |
+| Is it saved? | Name, known capture date, and size (stored or listed) match a complete record. Without a known date: device, path, and size; without a size too, only a record that has no known date either. Edit files: also the modification date, when both are known. The stored size is at least the listed one, or the PC file is still the recorded one and checked (once, then remembered in `is_checked`). The PC file is not empty. On another device id, the PC file must exist. |
+| May it be kept? | It is not empty. Size as listed: yes. Larger: checked, or of a type that cannot be judged. Smaller: checked, and it arrived twice with that size. No listed size: checked, or of a type that cannot be judged and it arrived twice with that size. |
+| May it replace the older version? | Same device, path, name, and known capture date. The new file is as large as listed, or larger and checked. It is not older, and not smaller unless it is newer or an edit (`IMG_E0001`, `CFQVE5322`, .AAE). The old PC file matches its record or is empty, and no other photo uses it. The new file is flushed to disk and on record before the old one is recycled. Otherwise keep both (`-1`, `-2`). |
 
 - A saved file whose PC copy cannot be reached is skipped and counted in `UnreachableFiles`. It is copied again only after the user marks it as missing in Verify.
-- Records marked as missing never count as saved. They stay for "Find moved files" until the photo is saved again.
+- A PC file that differs from its record can be an edit. It is skipped, never replaced, and copied again only on request in Verify; the new copy goes beside it.
+- Records marked as missing never count as saved. They stay until the photo is saved again. "Find moved files" accepts them, also at their old place, and Verify takes them back when the fingerprint matches.
+- The second copy keeps an earlier copy when the main file was changed. Without an earlier copy, the changed file is copied and reported.
 - A copy whose listed or stored size is zero, or whose size differs and cannot be judged, is never safe to delete.

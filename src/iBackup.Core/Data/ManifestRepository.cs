@@ -49,11 +49,12 @@ public sealed class ManifestRepository : IManifestRepository
         ArgumentNullException.ThrowIfNull(file);
 
         // Without a date from the device, the path is the only stable identity left, and only for that device. The size must
-        // still match when it is known, because iOS gives the same path to different photos over time.
+        // still match when it is known, because iOS gives the same path to different photos over time. Without a size too, only
+        // a record that has no date either can be the same file. Dates are ISO 8601 text, so this is ScannedFile.IsKnownDate.
         const string SameSize = "(file_size = @file_size OR source_size = @file_size)";
         string identity = file.HasKnownDate
             ? $"creation_date = @creation_date AND {SameSize}"
-            : $"device_udid = @device_udid AND source_path = @source_path AND (@file_size <= 0 OR {SameSize})";
+            : $"device_udid = @device_udid AND source_path = @source_path AND {(file.FileSize > 0 ? SameSize : "creation_date < '1981'")}";
 
         var copies = await QueryAsync(
             $"SELECT {FileColumns} FROM backed_up_files WHERE file_name = @file_name AND LOWER(status) = 'complete' AND {identity};",

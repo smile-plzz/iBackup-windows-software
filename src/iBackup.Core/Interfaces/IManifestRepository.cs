@@ -12,8 +12,8 @@ public interface IManifestRepository
 
     /// <summary>
     /// Finds the complete records of a device file, whether or not their PC files still exist. The same name, capture date,
-    /// and size count on any device id. A file without a known date is recognized only by its path on the same device, and by
-    /// its size when the device reports one. An edit file must also have the same modification date when both are known.
+    /// and size count on any device id. A file without a known date is recognized only by its path on the same device, together
+    /// with its size, or with a record that has no known date either when the device reports no size. An edit file must also have the same modification date when both are known.
     /// </summary>
     Task<List<BackupFileRecord>> FindCopiesAsync(string deviceUdid, ScannedFile file);
 

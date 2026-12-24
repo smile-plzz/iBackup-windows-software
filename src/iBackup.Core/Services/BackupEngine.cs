@@ -583,10 +583,10 @@ public sealed class BackupEngine : IBackupEngine
             return new CopyFailure(DeviceErrors.DescribeShortCopy(bytes, listed)) { Kind = ShortCopy, Received = bytes };
         }
 
-        // Without a listed size, nothing else says that the file is whole.
-        if (check == FileCheck.Incomplete || (listed <= 0 && check != FileCheck.Complete))
+        // Without a listed size, a file that cannot be judged must arrive twice with the same length too.
+        if (check == FileCheck.Incomplete || (listed <= 0 && check == FileCheck.Unknown && item.Failure?.Received != bytes))
         {
-            return new CopyFailure(DeviceErrors.Damaged);
+            return new CopyFailure(DeviceErrors.Damaged) { Received = bytes };
         }
 
         _logger.LogInformation(

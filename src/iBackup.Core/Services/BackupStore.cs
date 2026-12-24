@@ -274,8 +274,10 @@ public sealed class BackupStore(IManifestRepository repository, IRecycleBin recy
     {
         try
         {
-            return new FileInfo(old.DestPath).Length == old.FileSize
-                && (old.Sha256Hash == null || await BackupEngine.ComputeFileHashAsync(old.DestPath, ct) == old.Sha256Hash);
+            // An empty file holds nothing that someone could miss.
+            long length = new FileInfo(old.DestPath).Length;
+            return length == 0 || (length == old.FileSize
+                && (old.Sha256Hash == null || await BackupEngine.ComputeFileHashAsync(old.DestPath, ct) == old.Sha256Hash));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
