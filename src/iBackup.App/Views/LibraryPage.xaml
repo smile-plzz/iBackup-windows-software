@@ -8,6 +8,20 @@
     NavigationCacheMode="Enabled">
 
     <Grid Margin="{StaticResource PageMargin}" RowSpacing="12">
+        <VisualStateManager.VisualStateGroups>
+            <VisualStateGroup>
+                <VisualState>
+                    <VisualState.StateTriggers>
+                        <AdaptiveTrigger MinWindowWidth="900" />
+                    </VisualState.StateTriggers>
+                    <VisualState.Setters>
+                        <Setter Target="Filters.(Grid.Row)" Value="0" />
+                        <Setter Target="Filters.(Grid.Column)" Value="1" />
+                        <Setter Target="Filters.(Grid.ColumnSpan)" Value="1" />
+                    </VisualState.Setters>
+                </VisualState>
+            </VisualStateGroup>
+        </VisualStateManager.VisualStateGroups>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="Auto" />
@@ -40,38 +54,49 @@
             </DropDownButton>
         </Grid>
 
-        <ScrollViewer Grid.Row="1" HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto" VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
-            <StackPanel Orientation="Horizontal" Spacing="8" Padding="0,0,0,12">
-                <TextBox x:Name="SearchBox" PlaceholderText="Search file names" Width="200" AutomationProperties.Name="Search file names"
-                         Text="{x:Bind ViewModel.Search, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                <ComboBox ItemsSource="{x:Bind ViewModel.Devices, Mode=OneWay}" SelectedIndex="{x:Bind ViewModel.DeviceIndex, Mode=TwoWay}" AutomationProperties.Name="Device">
-                    <ComboBox.ItemTemplate>
-                        <DataTemplate x:DataType="core:KnownDevice">
-                            <TextBlock Text="{x:Bind Name}" />
-                        </DataTemplate>
-                    </ComboBox.ItemTemplate>
-                </ComboBox>
-                <ComboBox SelectedIndex="{x:Bind ViewModel.TypeIndex, Mode=TwoWay}" AutomationProperties.Name="Type">
-                    <x:String>All types</x:String>
-                    <x:String>Photos</x:String>
-                    <x:String>Live Photos</x:String>
-                    <x:String>Videos</x:String>
-                    <x:String>RAW</x:String>
-                    <x:String>Screenshots and PNG</x:String>
-                </ComboBox>
-                <ComboBox SelectedIndex="{x:Bind ViewModel.PeriodIndex, Mode=TwoWay}" AutomationProperties.Name="Date taken">
-                    <x:String>Any date</x:String>
-                    <x:String>Last 30 days</x:String>
-                    <x:String>This year</x:String>
-                    <x:String>Last year</x:String>
-                    <x:String>Older</x:String>
-                </ComboBox>
-                <ComboBox SelectedIndex="{x:Bind ViewModel.OrderIndex, Mode=TwoWay}" AutomationProperties.Name="Order">
-                    <x:String>Newest first</x:String>
-                    <x:String>Oldest first</x:String>
-                </ComboBox>
-            </StackPanel>
-        </ScrollViewer>
+        <Grid Grid.Row="1" ColumnSpacing="8" RowSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+            <TextBox x:Name="SearchBox" PlaceholderText="Search file names" Width="200" VerticalAlignment="Top" AutomationProperties.Name="Search file names"
+                     Text="{x:Bind ViewModel.Search, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+            <ScrollViewer x:Name="Filters" Grid.Row="1" Grid.ColumnSpan="2" HorizontalScrollMode="Auto" HorizontalScrollBarVisibility="Auto"
+                          VerticalScrollMode="Disabled" VerticalScrollBarVisibility="Disabled">
+                <StackPanel Orientation="Horizontal" Spacing="8" Padding="0,0,0,12">
+                    <ComboBox ItemsSource="{x:Bind ViewModel.Devices, Mode=OneWay}" SelectedIndex="{x:Bind ViewModel.DeviceIndex, Mode=TwoWay}" AutomationProperties.Name="Device">
+                        <ComboBox.ItemTemplate>
+                            <DataTemplate x:DataType="core:KnownDevice">
+                                <TextBlock Text="{x:Bind Name}" />
+                            </DataTemplate>
+                        </ComboBox.ItemTemplate>
+                    </ComboBox>
+                    <ComboBox SelectedIndex="{x:Bind ViewModel.TypeIndex, Mode=TwoWay}" AutomationProperties.Name="Type">
+                        <x:String>All types</x:String>
+                        <x:String>Photos</x:String>
+                        <x:String>Live Photos</x:String>
+                        <x:String>Videos</x:String>
+                        <x:String>RAW</x:String>
+                        <x:String>Screenshots and PNG</x:String>
+                    </ComboBox>
+                    <ComboBox SelectedIndex="{x:Bind ViewModel.PeriodIndex, Mode=TwoWay}" AutomationProperties.Name="Date taken">
+                        <x:String>Any date</x:String>
+                        <x:String>Last 30 days</x:String>
+                        <x:String>This year</x:String>
+                        <x:String>Last year</x:String>
+                        <x:String>Older</x:String>
+                    </ComboBox>
+                    <ComboBox SelectedIndex="{x:Bind ViewModel.OrderIndex, Mode=TwoWay}" AutomationProperties.Name="Order">
+                        <x:String>Newest first</x:String>
+                        <x:String>Oldest first</x:String>
+                    </ComboBox>
+                </StackPanel>
+            </ScrollViewer>
+        </Grid>
 
         <TextBlock Grid.Row="2" Text="{x:Bind ViewModel.EmptyText, Mode=OneWay}" Style="{StaticResource SupportingTextStyle}"
                    Visibility="{x:Bind h:Show.If(ViewModel.IsEmpty), Mode=OneWay}" />

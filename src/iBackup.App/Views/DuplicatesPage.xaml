@@ -72,7 +72,7 @@
             </ListView.ItemTemplate>
         </ListView>
 
-        <Border Grid.Row="1" Padding="32,14" Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}"
+        <Border Grid.Row="1" Padding="{StaticResource FooterPadding}" Background="{ThemeResource LayerOnMicaBaseAltFillColorDefaultBrush}"
                 BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" BorderThickness="0,1,0,0"
                 Visibility="{x:Bind h:Show.If(ViewModel.HasGroups), Mode=OneWay}">
             <Grid MaxWidth="880" ColumnSpacing="16">

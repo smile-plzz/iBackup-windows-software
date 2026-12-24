@@ -100,6 +100,7 @@ public sealed class AppearanceService(ISettingsStore settings)
         bool compact = density == UiDensity.Compact;
         resources["CardPadding"] = new Thickness(compact ? 14 : 20);
         resources["PageMargin"] = compact ? new Thickness(20, 16, 20, 20) : new Thickness(32, 28, 32, 36);
+        resources["FooterPadding"] = compact ? new Thickness(20, 10, 20, 10) : new Thickness(32, 14, 32, 14);
         resources["PageSpacing"] = compact ? 10.0 : 16.0;
         resources["RowPadding"] = new Thickness(0, compact ? 8 : 14, 0, compact ? 8 : 14);
 
