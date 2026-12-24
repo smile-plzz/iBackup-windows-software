@@ -1,5 +1,6 @@
 namespace iBackup.Core.Services;
 
+using System.Diagnostics;
 using System.Runtime.CompilerServices;
 using iBackup.Core.Exceptions;
 using iBackup.Core.Interfaces;
@@ -69,6 +70,11 @@ public sealed class MediaScannerService : IMediaScanner
             var dirQueue = new Queue<string>(dcimRoots);
             var visitedDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
+            var scan = new FolderScan(new DeviceFolders(mediaDevice), _logger);
+            int count = 0;
+
+            // Counts only the time spent on the phone, not what the caller does with each file.
+            var stopwatch = Stopwatch.StartNew();
             while (dirQueue.Count > 0)
             {
                 ct.ThrowIfCancellationRequested();
@@ -79,68 +85,22 @@ public sealed class MediaScannerService : IMediaScanner
                     continue;
                 }
 
-                // Discover subdirectories
-                string[] subDirs = Array.Empty<string>();
-                try
-                {
-                    subDirs = mediaDevice.GetDirectories(currentDir);
-                }
-                catch (Exception ex)
-                {
-                    throw Fail("The iPhone stopped responding while listing folders. Unlock it and retry the backup.", ex);
-                }
-
-                foreach (var subDir in subDirs)
+                var contents = Guard(() => scan.Read(currentDir, ct));
+                foreach (string subDir in contents.Folders)
                 {
                     dirQueue.Enqueue(subDir);
                 }
 
-                // Enumerate files in current directory
-                List<string> filePaths = new();
-                try
+                using var files = contents.Files.GetEnumerator();
+                while (Guard(files.MoveNext))
                 {
-                    var enumerated = mediaDevice.EnumerateFiles(currentDir);
-                    if (enumerated != null)
-                    {
-                        filePaths.AddRange(enumerated);
-                    }
-                }
-                catch (Exception ex)
-                {
-                    throw Fail(IncompleteScan, ex);
-                }
-
-                // Index files by name without extension to identify Live Photo pairs
-                var baseNameGroups = filePaths
-                    .Where(p => MediaTypeHelper.IsMediaFile(p))
-                    .GroupBy(p => Path.GetFileNameWithoutExtension(p), StringComparer.OrdinalIgnoreCase)
-                    .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
-                var editFiles = EditFiles.GroupByPhoto(filePaths);
-
-                foreach (var filePath in filePaths)
-                {
-                    ct.ThrowIfCancellationRequested();
-
-                    string fileName = Path.GetFileName(filePath);
-                    if (!MediaTypeHelper.IsMediaFile(fileName))
-                    {
-                        continue;
-                    }
-
-                    string baseName = Path.GetFileNameWithoutExtension(fileName);
-                    string ext = Path.GetExtension(fileName);
-
-                    // Determine media type with Live Photo pairing awareness
-                    MediaType mediaType = DetermineLiveOrMediaType(baseName, ext, baseNameGroups);
-
-                    var scanned = Describe(filePath, mediaType) with
-                    {
-                        EditFiles = [.. editFiles[filePath].Select(path => Describe(path, MediaType.EditFile))]
-                    };
+                    count++;
+                    stopwatch.Stop();
 
                     // Yield to consumer asynchronously
                     await Task.Yield();
-                    yield return scanned;
+                    yield return files.Current;
+                    stopwatch.Start();
                 }
             }
 
@@ -150,40 +110,23 @@ public sealed class MediaScannerService : IMediaScanner
                 lease.Retire();
                 throw new DeviceMediaAccessException(DeviceErrors.Disconnected);
             }
+
+            _logger.LogInformation(
+                "Scanned {Count} photos and videos in {Folders} folders in {Seconds:F1} s.", count, visitedDirs.Count, stopwatch.Elapsed.TotalSeconds);
         }
 
-        ScannedFile Describe(string path, MediaType mediaType)
+        T Guard<T>(Func<T> read)
         {
-            MediaFileInfo? info = null;
             try
             {
-                info = lease.Device.GetFileInfo(path);
+                return read();
             }
-            catch (Exception ex) when (DeviceErrors.IsConnectionLost(ex))
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                // Going on would list the remaining files without a size or date, and copy them again as new.
-                throw Fail(IncompleteScan, ex);
+                // Unlocking does not help when the phone has left Windows, so do not suggest it then.
+                lease.Retire();
+                throw new DeviceMediaAccessException(DeviceConnections.IsAttached(device.Udid) ? IncompleteScan : DeviceErrors.Disconnected, ex);
             }
-            catch (Exception ex)
-            {
-                _logger.LogDebug(ex, "Could not retrieve file info for {FilePath}.", path);
-            }
-
-            // Using the current time here would make the file look new on every run.
-            return new ScannedFile(
-                SourcePath: path,
-                FileName: Path.GetFileName(path),
-                FileSize: info != null ? (long)info.Length : 0L,
-                CreationDate: info?.CreationTime ?? info?.LastWriteTime ?? DateTime.UnixEpoch,
-                ModificationDate: info?.LastWriteTime,
-                MediaType: mediaType);
-        }
-
-        DeviceMediaAccessException Fail(string message, Exception ex)
-        {
-            // Unlocking does not help when the phone has left Windows, so do not suggest it then.
-            lease.Retire();
-            return new DeviceMediaAccessException(DeviceConnections.IsAttached(device.Udid) ? message : DeviceErrors.Disconnected, ex);
         }
     }
 
@@ -221,30 +164,6 @@ public sealed class MediaScannerService : IMediaScanner
                 return false;
             }
         });
-    }
-
-    private static MediaType DetermineLiveOrMediaType(
-        string baseName,
-        string ext,
-        Dictionary<string, List<string>> baseNameGroups)
-    {
-        // Live Photo detection: check if paired .heic/.jpg and .mov share the same base name
-        if (baseNameGroups.TryGetValue(baseName, out var siblings) && siblings.Count > 1)
-        {
-            bool hasPhoto = siblings.Any(s =>
-                s.EndsWith(".heic", StringComparison.OrdinalIgnoreCase) ||
-                s.EndsWith(".jpg", StringComparison.OrdinalIgnoreCase) ||
-                s.EndsWith(".jpeg", StringComparison.OrdinalIgnoreCase));
-
-            bool hasMov = siblings.Any(s => s.EndsWith(".mov", StringComparison.OrdinalIgnoreCase));
-
-            if (hasPhoto && hasMov)
-            {
-                return MediaType.LivePhoto;
-            }
-        }
-
-        return MediaTypeHelper.DetermineMediaType(baseName + ext);
     }
 
     private List<string> FindDcimDirectories(MediaDevice mediaDevice)
@@ -333,5 +252,25 @@ public sealed class MediaScannerService : IMediaScanner
             _logger.LogInformation("No named DCIM folder; scanning {Count} exposed storage roots.", results.Count);
         }
         return results.Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+    }
+
+    /// <summary>
+    /// Reads folders through MediaDevices. A listing and a lookup by path both end in a MediaFileInfo that has just read
+    /// its properties from the device, so both give the same size and dates.
+    /// </summary>
+    private sealed class DeviceFolders(MediaDevice device) : IDeviceFolders
+    {
+        public IEnumerable<FolderEntry> List(string folder) => device.GetDirectoryInfo(folder).EnumerateFileSystemInfos()
+            .Select(info => new FolderEntry(info.FullName, info is MediaFileInfo file ? ToDetails(file) : null));
+
+        public IEnumerable<string> ListFolders(string folder) => device.GetDirectories(folder);
+
+        public IEnumerable<string> ListFiles(string folder) => device.EnumerateFiles(folder);
+
+        public FileDetails GetDetails(string path) => ToDetails(device.GetFileInfo(path));
+
+        public void EnsureReachable(string folder) => device.GetDirectoryInfo(folder);
+
+        private static FileDetails ToDetails(MediaFileInfo info) => new((long)info.Length, info.CreationTime, info.LastWriteTime);
     }
 }
