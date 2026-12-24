@@ -13,6 +13,10 @@
             <TextBlock x:Name="UnavailableText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
             <Button x:Name="UnavailableButton" Content="Copy these again" Click="OnCopyUnavailable" />
         </StackPanel>
+        <StackPanel x:Name="ChangedPanel" Spacing="8" Visibility="Collapsed">
+            <TextBlock x:Name="ChangedText" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite" />
+            <Button x:Name="ChangedButton" Content="Copy these again" Click="OnCopyChanged" />
+        </StackPanel>
         <ListView x:Name="ProblemList" MaxHeight="220" SelectionMode="None" Visibility="Collapsed" AutomationProperties.Name="Files with problems" />
     </StackPanel>
 </ContentDialog>

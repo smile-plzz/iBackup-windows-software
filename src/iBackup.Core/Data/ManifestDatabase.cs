@@ -8,8 +8,8 @@ using Microsoft.Data.Sqlite;
 /// </summary>
 public static class ManifestDatabase
 {
-    /// <summary>The schema version written by this release.</summary>
-    public const int SchemaVersion = 5;
+    /// <summary>The schema version written by this release. Version 5 was used only by test builds, some of them without all columns.</summary>
+    public const int SchemaVersion = 6;
 
     private const string DatabaseFileName = "manifest.db";
 

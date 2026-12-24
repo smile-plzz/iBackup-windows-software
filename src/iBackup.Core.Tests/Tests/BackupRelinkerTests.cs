@@ -193,6 +193,24 @@ public sealed class BackupRelinkerTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task FilesMarkedAsMissing_ThatAreBackAtTheirPlace_AreAccepted()
+    {
+        var back = await _files.AddAsync("IMG_0001.JPG", "one");
+        var changed = await _files.AddAsync("IMG_0002.JPG", "two");
+        await _database.Repository.MarkMissingAsync(back.DestPath);
+        await _database.Repository.MarkMissingAsync(changed.DestPath);
+        await File.WriteAllTextAsync(changed.DestPath, "TWO");
+        Directory.CreateDirectory(Moved);
+
+        // Any folder can be chosen, because the place is known.
+        var plan = await _relinker.FindAsync(Moved);
+        await _relinker.ApplyAsync(plan);
+
+        plan.Found.Should().ContainSingle().Which.NewPath.Should().Be(back.DestPath);
+        (await PathsAsync()).Should().Equal(back.DestPath);
+    }
+
+    [Fact]
     public async Task CancelledSearch_ChangesNothing()
     {
         await _files.AddAsync("IMG_0001.JPG", "one");

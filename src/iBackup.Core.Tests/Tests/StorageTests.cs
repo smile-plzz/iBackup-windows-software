@@ -177,7 +177,7 @@ public sealed class StorageTests : IDisposable
         });
         (await Repository.GetBackupHistoryAsync()).Should().ContainSingle()
             .Which.Should().BeEquivalentTo(new { Id = 1, NewFiles = 2, ReplacedFiles = 0, IdenticalFiles = 0 });
-        Directory.GetFiles(_database.Folder, "*.bak").Should().ContainSingle().Which.Should().EndWith(".before-v5-from-v3.bak");
+        Directory.GetFiles(_database.Folder, "*.bak").Should().ContainSingle().Which.Should().EndWith(".before-v6-from-v3.bak");
 
         // Another photo at the same path gets its own record, with a new id.
         var reused = files[0];
@@ -209,7 +209,7 @@ public sealed class StorageTests : IDisposable
         var copy = new SecondCopyRecord(@"D:\a.jpg", DateTime.UtcNow, "a.jpg", 5, "abc", "photo", 5);
         await Repository.SaveSecondCopyAsync(@"E:\Copy", copy);
         (await Repository.GetSecondCopiesAsync(@"e:\copy")).Should().Equal(copy);
-        Directory.GetFiles(_database.Folder, "*.bak").Should().ContainSingle().Which.Should().EndWith(".before-v5-from-v4.bak");
+        Directory.GetFiles(_database.Folder, "*.bak").Should().ContainSingle().Which.Should().EndWith(".before-v6-from-v4.bak");
     }
 
     [Fact]
@@ -314,6 +314,51 @@ public sealed class StorageTests : IDisposable
         report.UnavailableDrives.Should().Equal(unusedDrive);
         report.Total.Should().Be(5);
         (await Repository.GetLibrarySummaryAsync(new LibraryQuery())).Files.Should().Be(4);
+    }
+
+    [Fact]
+    public async Task Verify_RestoresFilesThatAreBack_ButOnlyWhenTheirContentIsProven()
+    {
+        await Repository.InitializeAsync();
+        var back = await AddRealFileAsync("back.jpg", "good");
+        var changed = await AddRealFileAsync("changed.jpg", "before");
+        var noHash = await AddRealFileAsync("nohash.jpg", "y");
+        noHash.Sha256Hash = null;
+        await Repository.RecordBackupAsync(noHash);
+        foreach (var file in new[] { back, changed, noHash })
+        {
+            await Repository.MarkMissingAsync(file.DestPath);
+        }
+
+        await File.WriteAllTextAsync(changed.DestPath, "after!");
+        var verifier = new BackupVerifier(Repository, NullLogger<BackupVerifier>.Instance);
+
+        var report = await verifier.VerifyAsync();
+
+        report.Should().BeEquivalentTo(new { Verified = 1, Restored = 1, Total = 1 });
+        (await Repository.GetRecordsAsync()).Should().ContainSingle().Which.FileName.Should().Be("back.jpg");
+    }
+
+    [Fact]
+    public async Task UpgradeFromAnEarlyVersion5_AddsTheMissingColumns()
+    {
+        await CreateStoreAsync();
+        var file = await AddFileAsync("IMG_0001.JPG", DateTime.Now, MediaType.Photo);
+        var session = await Repository.CreateSessionAsync("phone", "My iPhone");
+        await using (var connection = new SqliteConnection($"Data Source={_database.DatabasePath}"))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText =
+                "ALTER TABLE backed_up_files DROP COLUMN is_checked; ALTER TABLE backup_sessions DROP COLUMN unreachable_files; PRAGMA user_version = 5;";
+            await command.ExecuteNonQueryAsync();
+        }
+
+        await CreateStoreAsync();
+
+        (await Repository.GetRecordsAsync()).Should().ContainSingle().Which.Id.Should().Be(file.Id);
+        (await Repository.GetBackupHistoryAsync()).Should().ContainSingle().Which.Id.Should().Be(session.Id);
+        Directory.GetFiles(_database.Folder, "*.bak").Should().ContainSingle().Which.Should().EndWith(".before-v6-from-v5.bak");
     }
 
     [Fact]

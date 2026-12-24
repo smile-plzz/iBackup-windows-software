@@ -1,6 +1,7 @@
 namespace iBackup.App.Views;
 
 using iBackup.App.Helpers;
+using iBackup.Core.Models;
 using iBackup.Core.Services;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
@@ -67,9 +68,11 @@ public sealed partial class VerifyDialog : ContentDialog
 
         var lines = new List<string>();
         AddLine(lines, "Match the fingerprint recorded after copying", report.Verified);
+        AddLine(lines, "Were marked as missing, and are back in their place", report.Restored);
         AddLine(lines, "Have the right size, with no fingerprint to compare", report.SizeOnly);
         AddLine(lines, "Missing, perhaps moved or deleted", report.Missing.Count);
         AddLine(lines, "Changed since the backup, for example by editing", report.Changed.Count);
+        AddLine(lines, "Of these, empty or shorter than when they were saved", report.Shorter.Count);
         AddLine(lines, "Could not be read", report.Unreadable.Count);
         AddLine(lines, $"Not checked, because a drive is not connected ({string.Join(", ", report.UnavailableDrives)})", report.Unavailable.Count);
         DetailText.Text = string.Join("\n", lines);
@@ -91,6 +94,13 @@ public sealed partial class VerifyDialog : ContentDialog
             UnavailablePanel.Visibility = Visibility.Visible;
         }
 
+        if (report.Changed.Count > 0)
+        {
+            ChangedText.Text = "Did you edit the changed files? Then leave them as they are. If not, they may be damaged, and the originals can be " +
+                "copied from the phone again. The files on this PC are not replaced. The new copies go beside them, with a number in the name.";
+            ChangedPanel.Visibility = Visibility.Visible;
+        }
+
         if (report.Missing.Count > 0)
         {
             PrimaryButtonText = "Copy them next time";
@@ -106,19 +116,25 @@ public sealed partial class VerifyDialog : ContentDialog
         }
     }
 
-    private async void OnCopyUnavailable(object sender, RoutedEventArgs e)
+    private async void OnCopyUnavailable(object sender, RoutedEventArgs e) =>
+        await CopyAgainAsync(_report!.Unavailable, UnavailableButton, UnavailableText);
+
+    private async void OnCopyChanged(object sender, RoutedEventArgs e) =>
+        await CopyAgainAsync(_report!.Changed, ChangedButton, ChangedText);
+
+    private async Task CopyAgainAsync(IReadOnlyCollection<BackupFileRecord> records, Button button, TextBlock text)
     {
-        UnavailableButton.IsEnabled = false;
+        button.IsEnabled = false;
         try
         {
-            await _verifier.MarkMissingAsync(_report!.Unavailable);
-            UnavailableText.Text = $"The next backup copies {Format.Files(_report.Unavailable.Count)} again, if they are still on the phone.";
+            await Task.Run(() => _verifier.MarkMissingAsync(records));
+            text.Text = $"The next backup copies {Format.Files(records.Count)} again, if they are still on the phone.";
         }
         catch (Exception ex)
         {
-            Serilog.Log.Error(ex, "Files on a missing drive could not be marked.");
-            UnavailableText.Text = $"The list could not be updated. {ex.Message}";
-            UnavailableButton.IsEnabled = true;
+            Serilog.Log.Error(ex, "Files could not be marked to be copied again.");
+            text.Text = $"The list could not be updated. {ex.Message}";
+            button.IsEnabled = true;
         }
     }
 

@@ -93,13 +93,27 @@ public sealed partial class BackupRelinker(IManifestRepository repository, ILogg
             throw new DirectoryNotFoundException($"{folder} was not found.");
         }
 
-        // Records that were marked as missing before are worth finding too.
-        var missing = (await repository.GetRecordsAsync(includeMissing: true))
-            .GroupBy(record => record.DestPath, StringComparer.OrdinalIgnoreCase)
-            .Where(group => !File.Exists(group.Key))
-            .SelectMany(SplitByContent)
-            .ToList();
+        // Records that were marked as missing before are worth finding too. Their file can even be back in its place.
         var plan = new RelinkPlan { Folder = folder };
+        var hashes = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
+        var missing = new List<List<BackupFileRecord>>();
+        foreach (var group in (await repository.GetRecordsAsync(includeMissing: true)).GroupBy(record => record.DestPath, StringComparer.OrdinalIgnoreCase))
+        {
+            ct.ThrowIfCancellationRequested();
+            var file = new FileInfo(group.Key);
+            foreach (var records in SplitByContent(group.Where(record => !file.Exists || record.Status == BackupStatus.Missing)))
+            {
+                if (file.Exists && await FindDifferenceAsync(file, records, hashes, ct) == null)
+                {
+                    plan.Found.Add(new FoundFile(records, group.Key, records[0].Sha256Hash != null));
+                }
+                else
+                {
+                    missing.Add(records);
+                }
+            }
+        }
+
         if (missing.Count == 0)
         {
             return plan;
@@ -107,7 +121,6 @@ public sealed partial class BackupRelinker(IManifestRepository repository, ILogg
 
         progress?.Report((0, missing.Count));
         var files = ListFiles(folder, ct).ToLookup(file => NormalizeName(file.Name), StringComparer.OrdinalIgnoreCase);
-        var hashes = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         for (int i = 0; i < missing.Count; i++)
         {
             ct.ThrowIfCancellationRequested();
@@ -185,10 +198,7 @@ public sealed partial class BackupRelinker(IManifestRepository repository, ILogg
         DifferentFile? different = null;
         foreach (var file in sameName)
         {
-            string? problem = file.Length != record.FileSize ? "Its size is different."
-                : record.Sha256Hash == null ? (HasRecordedDate(file, records) ? null : "Its date is different, and no fingerprint was recorded.")
-                : await GetHashAsync(file.FullName, hashes, ct) is not { } hash ? "It could not be read."
-                : hash == record.Sha256Hash ? null : "Its content is different.";
+            string? problem = await FindDifferenceAsync(file, records, hashes, ct);
             if (problem == null)
             {
                 plan.Found.Add(new FoundFile(records, file.FullName, record.Sha256Hash != null));
@@ -212,6 +222,19 @@ public sealed partial class BackupRelinker(IManifestRepository repository, ILogg
         {
             plan.NotFound.Add(record);
         }
+    }
+
+    /// <summary>
+    /// Compares a file with its records, and returns why it is not the recorded one. The first record has the fingerprint, if any does.
+    /// </summary>
+    private static async Task<string?> FindDifferenceAsync(
+        FileInfo file, List<BackupFileRecord> records, Dictionary<string, string?> hashes, CancellationToken ct)
+    {
+        var record = records[0];
+        return file.Length != record.FileSize ? "Its size is different."
+            : record.Sha256Hash == null ? (HasRecordedDate(file, records) ? null : "Its date is different, and no fingerprint was recorded.")
+            : await GetHashAsync(file.FullName, hashes, ct) is not { } hash ? "It could not be read."
+            : hash == record.Sha256Hash ? null : "Its content is different.";
     }
 
     /// <summary>
