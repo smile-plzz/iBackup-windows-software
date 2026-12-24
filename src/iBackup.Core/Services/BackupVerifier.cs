@@ -48,7 +48,7 @@ public sealed class BackupVerifier(IManifestRepository repository, ILogger<Backu
     /// <param name="ct">Cancels the check.</param>
     public async Task<VerificationReport> VerifyAsync(IProgress<(int Checked, int Total)>? progress = null, CancellationToken ct = default)
     {
-        var query = new LibraryQuery();
+        var query = new LibraryQuery { IncludeEditFiles = true };
         int total = (await repository.GetLibrarySummaryAsync(query)).Files;
         var records = new List<BackupFileRecord>(total);
         while (true)

@@ -75,7 +75,17 @@ public sealed partial class SafeToDeleteChecker(IManifestRepository repository, 
         foreach (var file in files)
         {
             ct.ThrowIfCancellationRequested();
-            items.Add(await CheckFileAsync(deviceUdid, file, states, ct));
+            var item = await CheckFileAsync(deviceUdid, file, states, ct);
+            foreach (var edit in file.EditFiles.TakeWhile(_ => item.IsSafe))
+            {
+                // The phone deletes the edits together with the photo, so they need a good copy too.
+                if (!(await CheckFileAsync(deviceUdid, edit, states, ct)).IsSafe)
+                {
+                    item = item with { Reason = NotSafeReason.PartNotSafe, OtherFile = edit.FileName };
+                }
+            }
+
+            items.Add(item);
             progress?.Report((items.Count, files.Count));
         }
 
@@ -146,13 +156,13 @@ public sealed partial class SafeToDeleteChecker(IManifestRepository repository, 
 
     /// <summary>
     /// One photo can be several files: the picture, its Live Photo clip, and an edited version. The Photos app deletes them
-    /// together, so none of them is safe until all are.
+    /// together, so none of them is safe until all are. Edit files (AAE) are not listed, and were checked with their photo.
     /// </summary>
     private static List<SafeToDeleteItem> LeaveOutIncompletePhotos(List<SafeToDeleteItem> items)
     {
         var unsafeParts = items.Where(item => !item.IsSafe)
             .GroupBy(item => GetPhotoKey(item.File))
-            .ToDictionary(group => group.Key, group => group.First().File.FileName);
+            .ToDictionary(group => group.Key, group => group.First().OtherFile ?? group.First().File.FileName);
         return items
             .Select(item => item.IsSafe && unsafeParts.TryGetValue(GetPhotoKey(item.File), out string? other)
                 ? item with { Reason = NotSafeReason.PartNotSafe, OtherFile = other }

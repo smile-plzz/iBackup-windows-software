@@ -42,6 +42,15 @@ public sealed class DuplicateFinderTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task IdenticalEdits_AreNotDuplicates()
+    {
+        await _files.AddAsync("IMG_0001.AAE", "edits");
+        await _files.AddAsync("IMG_0002.AAE", "edits");
+
+        (await _finder.FindAsync()).Should().BeEmpty("each one belongs beside its own photo");
+    }
+
+    [Fact]
     public async Task WithoutANumber_TheOldestComesFirst_AndANameFromThePhoneIsNotANumber()
     {
         await _files.AddAsync("B.JPG", "same", saved: 2);

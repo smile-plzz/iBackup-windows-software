@@ -53,7 +53,9 @@ public sealed partial class DuplicateFinder(
     /// <param name="ct">Cancels the search.</param>
     public async Task<IReadOnlyList<DuplicateGroup>> FindAsync(IProgress<(int Checked, int Total)>? progress = null, CancellationToken ct = default)
     {
+        // Edits belong beside their photo, so the same edits under another name are not a duplicate.
         var candidates = (await repository.GetRecordsAsync())
+            .Where(record => record.MediaType != MediaType.EditFile)
             .GroupBy(record => record.DestPath, StringComparer.OrdinalIgnoreCase)
             .Select(records => (Info: new FileInfo(records.Key), Records: records))
             .Where(file => file.Info is { Exists: true, Length: > 0 })

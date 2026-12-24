@@ -20,6 +20,9 @@ public sealed record LibraryQuery
     /// <summary>Gets text that the file name must contain.</summary>
     public string? Search { get; init; }
 
+    /// <summary>Gets a value indicating whether edit files (AAE) are included. They are not photos, so lists leave them out.</summary>
+    public bool IncludeEditFiles { get; init; }
+
     /// <summary>Gets a value indicating whether the oldest files come first.</summary>
     public bool OldestFirst { get; init; }
 }

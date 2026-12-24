@@ -43,7 +43,7 @@ internal sealed class SavedFiles(TestDatabase database)
             FileSize = size,
             SourceSize = listedSize ?? size,
             CreationDate = Taken,
-            MediaType = MediaType.Photo,
+            MediaType = MediaTypeHelper.DetermineMediaType(source),
             BackupDate = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc).AddDays(saved),
             Sha256Hash = withHash ? await BackupEngine.ComputeFileHashAsync(path) : null
         };

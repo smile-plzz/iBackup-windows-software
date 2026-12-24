@@ -38,5 +38,10 @@ public enum MediaType
     /// <summary>
     /// Time-lapse video sequence.
     /// </summary>
-    TimeLapse
+    TimeLapse,
+
+    /// <summary>
+    /// The edits iOS keeps beside a photo or video (AAE). It is not a picture, so lists of photos leave it out.
+    /// </summary>
+    EditFile
 }

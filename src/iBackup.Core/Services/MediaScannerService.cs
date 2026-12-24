@@ -12,14 +12,19 @@ using Microsoft.Extensions.Logging;
 /// </summary>
 public sealed class MediaScannerService : IMediaScanner
 {
+    private const string IncompleteScan = "Some iPhone media could not be listed. Unlock the phone and retry; this scan was not complete.";
+
+    private readonly DeviceConnections _connections;
     private readonly ILogger<MediaScannerService> _logger;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="MediaScannerService"/> class.
     /// </summary>
+    /// <param name="connections">The shared device connections.</param>
     /// <param name="logger">The logger instance.</param>
-    public MediaScannerService(ILogger<MediaScannerService> logger)
+    public MediaScannerService(DeviceConnections connections, ILogger<MediaScannerService> logger)
     {
+        _connections = connections ?? throw new ArgumentNullException(nameof(connections));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -30,17 +35,10 @@ public sealed class MediaScannerService : IMediaScanner
     {
         ArgumentNullException.ThrowIfNull(device);
 
-        var mediaDevice = FindDevice(device);
-        if (mediaDevice == null)
-        {
-            _logger.LogError("Media device {DeviceName} ({DeviceUdid}) not found among connected devices.", device.Name, device.Udid);
-            throw new DeviceMediaAccessException(
-                "The iPhone is no longer available. Reconnect it, unlock it, and try again.");
-        }
-
+        SharedConnections<MediaDevice>.Lease? lease;
         try
         {
-            mediaDevice.Connect();
+            lease = _connections.Open(device.Udid);
         }
         catch (Exception ex)
         {
@@ -50,8 +48,16 @@ public sealed class MediaScannerService : IMediaScanner
                 ex);
         }
 
-        try
+        if (lease == null)
         {
+            _logger.LogError("Media device {DeviceName} ({DeviceUdid}) not found among connected devices.", device.Name, device.Udid);
+            throw new DeviceMediaAccessException(
+                "The iPhone is no longer available. Reconnect it, unlock it, and try again.");
+        }
+
+        using (lease)
+        {
+            var mediaDevice = lease.Device;
             var dcimRoots = FindDcimDirectories(mediaDevice);
             if (dcimRoots.Count == 0)
             {
@@ -81,7 +87,7 @@ public sealed class MediaScannerService : IMediaScanner
                 }
                 catch (Exception ex)
                 {
-                    throw new DeviceMediaAccessException("The iPhone stopped responding while listing folders. Unlock it and retry the backup.", ex);
+                    throw Fail("The iPhone stopped responding while listing folders. Unlock it and retry the backup.", ex);
                 }
 
                 foreach (var subDir in subDirs)
@@ -101,7 +107,7 @@ public sealed class MediaScannerService : IMediaScanner
                 }
                 catch (Exception ex)
                 {
-                    throw new DeviceMediaAccessException("Some iPhone media could not be listed. Unlock the phone and retry; this scan was not complete.", ex);
+                    throw Fail(IncompleteScan, ex);
                 }
 
                 // Index files by name without extension to identify Live Photo pairs
@@ -109,6 +115,7 @@ public sealed class MediaScannerService : IMediaScanner
                     .Where(p => MediaTypeHelper.IsMediaFile(p))
                     .GroupBy(p => Path.GetFileNameWithoutExtension(p), StringComparer.OrdinalIgnoreCase)
                     .ToDictionary(g => g.Key, g => g.ToList(), StringComparer.OrdinalIgnoreCase);
+                var editFiles = EditFiles.GroupByPhoto(filePaths);
 
                 foreach (var filePath in filePaths)
                 {
@@ -120,51 +127,63 @@ public sealed class MediaScannerService : IMediaScanner
                         continue;
                     }
 
-                    MediaFileInfo? fileInfo = null;
-                    try
-                    {
-                        fileInfo = mediaDevice.GetFileInfo(filePath);
-                    }
-                    catch (Exception ex)
-                    {
-                        _logger.LogDebug(ex, "Could not retrieve file info for {FilePath}.", filePath);
-                    }
-
-                    long fileSize = fileInfo != null ? (long)fileInfo.Length : 0L;
-                    // Using the current time here would make the file look new on every run.
-                    DateTime creationDate = fileInfo?.CreationTime ?? fileInfo?.LastWriteTime ?? DateTime.UnixEpoch;
-                    DateTime? modificationDate = fileInfo?.LastWriteTime;
-
                     string baseName = Path.GetFileNameWithoutExtension(fileName);
                     string ext = Path.GetExtension(fileName);
 
                     // Determine media type with Live Photo pairing awareness
                     MediaType mediaType = DetermineLiveOrMediaType(baseName, ext, baseNameGroups);
 
-                    var scanned = new ScannedFile(
-                        SourcePath: filePath,
-                        FileName: fileName,
-                        FileSize: fileSize,
-                        CreationDate: creationDate,
-                        ModificationDate: modificationDate,
-                        MediaType: mediaType);
+                    var scanned = Describe(filePath, mediaType) with
+                    {
+                        EditFiles = [.. editFiles[filePath].Select(path => Describe(path, MediaType.EditFile))]
+                    };
 
                     // Yield to consumer asynchronously
                     await Task.Yield();
                     yield return scanned;
                 }
             }
+
+            // The device library can end a listing early without an error, and then the scan only looks complete.
+            if (!DeviceConnections.IsAttached(device.Udid))
+            {
+                lease.Retire();
+                throw new DeviceMediaAccessException(DeviceErrors.Disconnected);
+            }
         }
-        finally
+
+        ScannedFile Describe(string path, MediaType mediaType)
         {
+            MediaFileInfo? info = null;
             try
             {
-                mediaDevice.Disconnect();
+                info = lease.Device.GetFileInfo(path);
+            }
+            catch (Exception ex) when (DeviceErrors.IsConnectionLost(ex))
+            {
+                // Going on would list the remaining files without a size or date, and copy them again as new.
+                throw Fail(IncompleteScan, ex);
             }
             catch (Exception ex)
             {
-                _logger.LogDebug(ex, "Error while disconnecting device {DeviceName}.", device.Name);
+                _logger.LogDebug(ex, "Could not retrieve file info for {FilePath}.", path);
             }
+
+            // Using the current time here would make the file look new on every run.
+            return new ScannedFile(
+                SourcePath: path,
+                FileName: Path.GetFileName(path),
+                FileSize: info != null ? (long)info.Length : 0L,
+                CreationDate: info?.CreationTime ?? info?.LastWriteTime ?? DateTime.UnixEpoch,
+                ModificationDate: info?.LastWriteTime,
+                MediaType: mediaType);
+        }
+
+        DeviceMediaAccessException Fail(string message, Exception ex)
+        {
+            // Unlocking does not help when the phone has left Windows, so do not suggest it then.
+            lease.Retire();
+            return new DeviceMediaAccessException(DeviceConnections.IsAttached(device.Udid) ? message : DeviceErrors.Disconnected, ex);
         }
     }
 
@@ -190,22 +209,11 @@ public sealed class MediaScannerService : IMediaScanner
         {
             try
             {
-                var mediaDevice = FindDevice(device);
-                if (mediaDevice == null)
-                {
-                    return false;
-                }
+                using var lease = _connections.Open(device.Udid);
 
-                mediaDevice.Connect();
-                try
-                {
-                    // A locked iPhone connects but lists no folders.
-                    return FindDcimDirectories(mediaDevice).Any(root => mediaDevice.GetDirectories(root)?.Length > 0);
-                }
-                finally
-                {
-                    mediaDevice.Disconnect();
-                }
+                // A locked iPhone connects but lists no folders.
+                return lease != null
+                    && FindDcimDirectories(lease.Device).Any(root => lease.Device.GetDirectories(root)?.Length > 0);
             }
             catch (Exception ex)
             {
@@ -237,16 +245,6 @@ public sealed class MediaScannerService : IMediaScanner
         }
 
         return MediaTypeHelper.DetermineMediaType(baseName + ext);
-    }
-
-    private static MediaDevice? FindDevice(DeviceInfo device)
-    {
-        var devices = MediaDeviceManager.Instance.GetDevices() ?? [];
-        return devices.FirstOrDefault(d =>
-            string.Equals(d.DeviceId, device.Udid, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(d.SerialNumber, device.Udid, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(d.FriendlyName, device.Name, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(d.FriendlyName, device.Udid, StringComparison.OrdinalIgnoreCase));
     }
 
     private List<string> FindDcimDirectories(MediaDevice mediaDevice)

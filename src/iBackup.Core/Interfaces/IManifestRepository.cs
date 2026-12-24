@@ -66,6 +66,13 @@ public interface IManifestRepository
     /// <summary>Remembers the second copy of a PC file, instead of the one known before.</summary>
     Task SaveSecondCopyAsync(string folder, SecondCopyRecord copy);
 
+    /// <summary>
+    /// Finds complete records of photos and videos that a device keeps in one folder under one name, newest first.
+    /// </summary>
+    /// <param name="deviceUdid">The device.</param>
+    /// <param name="sourceStem">The phone path without its extension.</param>
+    Task<List<BackupFileRecord>> FindByStemAsync(string deviceUdid, string sourceStem);
+
     /// <summary>Reads one page of backed up files. Each PC file is listed once.</summary>
     Task<List<BackupFileRecord>> GetFilesAsync(LibraryQuery query, int offset, int limit);
 

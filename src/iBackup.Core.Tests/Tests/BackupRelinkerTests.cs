@@ -49,6 +49,19 @@ public sealed class BackupRelinkerTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task EditFiles_MoveWithTheirPhotos()
+    {
+        await _files.AddAsync(@"2026\IMG_0001.HEIC", "one");
+        await _files.AddAsync(@"2026\IMG_0001.AAE", "edits");
+        await _files.AddAsync(@"2026\IMG_0002.AAE", "edits");
+        MoveMain();
+
+        await _relinker.ApplyAsync(await _relinker.FindAsync(Moved));
+
+        (await PathsAsync()).Should().Equal(new[] { "IMG_0001.HEIC", "IMG_0001.AAE", "IMG_0002.AAE" }.Select(name => Path.Combine(Moved, "2026", name)));
+    }
+
+    [Fact]
     public async Task RenamedFolderInside_IsFound()
     {
         await _files.AddAsync(@"My iPhone\2026\IMG_0001.JPG", "one");

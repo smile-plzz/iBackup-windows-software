@@ -14,6 +14,11 @@ public sealed class BackupEngine : IBackupEngine
     /// <summary>Space left free on the drive, so a backup never fills it completely.</summary>
     private const long ReservedBytes = 200L * 1024 * 1024;
 
+    /// <summary>How many identical failures in a row end the second try for the files that failed that way.</summary>
+    private const int MaxSameFailures = 10;
+
+    private const string ShortCopy = "The file arrived incomplete.";
+
     private static readonly TimeSpan ProgressInterval = TimeSpan.FromMilliseconds(100);
 
     private readonly IMediaScanner _mediaScanner;
@@ -150,6 +155,8 @@ public sealed class BackupEngine : IBackupEngine
             session = await _manifestRepository.CreateSessionAsync(device.Udid, device.Name);
             BackupFolder.Prepare(settings.DestinationPath);
 
+            // One connection serves the scan and all transfers. Opening it for every file is slow and unsettles the phone.
+            using var connection = _fileTransferService.KeepConnected(device.Udid);
             var candidates = selection ?? await ScanAsync(device, settings.Rules, token);
             await CopyAsync(device, settings, candidates, session, token);
 
@@ -310,121 +317,196 @@ public sealed class BackupEngine : IBackupEngine
 
     private async Task CopyAsync(DeviceInfo device, BackupSettings settings, IReadOnlyList<ScannedFile> candidates, BackupSession session, CancellationToken token)
     {
-        session.TotalFiles = candidates.Count;
-        var pending = new List<ScannedFile>();
-        foreach (var file in candidates)
+        // An edit file follows its photo directly, because it takes the name that the photo got.
+        var items = candidates
+            .SelectMany(file => file.EditFiles.Select(edit => new CopyItem(edit, file)).Prepend(new CopyItem(file, null)))
+            .ToList();
+        session.TotalFiles = items.Count;
+        var pending = new List<CopyItem>();
+        foreach (var item in items)
         {
             token.ThrowIfCancellationRequested();
-            if (await _manifestRepository.IsFileBackedUpAsync(device.Udid, file))
+            if (await _manifestRepository.IsFileBackedUpAsync(device.Udid, item.File))
             {
                 session.SkippedFiles++;
             }
             else
             {
-                pending.Add(file);
+                pending.Add(item);
             }
         }
 
-        long totalBytes = pending.DistinctBy(file => file.Identity).Sum(file => file.FileSize);
+        long totalBytes = pending.DistinctBy(item => item.File.Identity).Sum(item => item.File.FileSize);
         EnsureSpace(settings.DestinationPath, totalBytes);
 
-        var speed = new SpeedMeter();
-        long finishedBytes = 0;
-        var saved = new HashSet<object>();
-        ReportCopy(string.Empty, finishedBytes, force: true);
-
-        foreach (var file in pending)
+        var run = new CopyRun(device, settings, session, totalBytes);
+        ReportCopy(run, string.Empty, force: true);
+        try
         {
-            WaitWhilePaused(token);
-            token.ThrowIfCancellationRequested();
-
-            // The device can list one photo in two folders. The second listing matters only when the first failed.
-            if (saved.Contains(file.Identity))
+            var saved = new HashSet<object>();
+            foreach (var item in pending)
             {
-                session.SkippedFiles++;
-                session.IdenticalFiles++;
-                continue;
+                WaitWhilePaused(token);
+                token.ThrowIfCancellationRequested();
+
+                // The device can list one photo in two folders. The second listing matters only when the first failed.
+                if (saved.Contains(item.File.Identity))
+                {
+                    session.SkippedFiles++;
+                    session.IdenticalFiles++;
+                }
+                else if (await TryCopyAsync(run, item, token))
+                {
+                    saved.Add(item.File.Identity);
+                }
             }
 
-            ReportCopy(file.FileName, finishedBytes, force: true);
-
-            long previous = 0;
-            var progress = new InlineProgress(written =>
+            if (run.Failed.Count > 0)
             {
-                speed.Add(written - previous);
-                previous = written;
-                ReportCopy(file.FileName, finishedBytes + written, force: false);
-            });
-
-            string? error = await CopyFileAsync(device, settings, file, session, progress, token);
-            if (error != null)
-            {
-                session.FailedFiles++;
-                _logger.LogWarning("Could not copy {File}: {Error}", file.FileName, error);
-                await _manifestRepository.RecordFailureAsync(new SessionFailure(session.Id, file, error));
-                EnsureDestinationStillWorks(settings.DestinationPath, file.FileSize);
+                await RetryAsync(run, token);
             }
-            else
+        }
+        finally
+        {
+            // Failures are final only now. A run that stops early still has to say what is missing.
+            foreach (var item in run.Failed)
             {
-                saved.Add(file.Identity);
+                await _manifestRepository.RecordFailureAsync(new SessionFailure(session.Id, item.File, item.Failure!.Reason));
             }
-
-            finishedBytes += file.FileSize;
         }
 
-        ReportCopy(string.Empty, totalBytes, force: true);
+        run.IsFinished = true;
+        run.FinishedBytes = totalBytes;
+        ReportCopy(run, string.Empty, force: true);
+    }
 
-        void ReportCopy(string name, long bytes, bool force)
+    /// <summary>
+    /// Tries every failed file once more on a new connection. Files that fail for the same reason are given up together
+    /// after a while, so hundreds of hopeless files do not double the length of a backup.
+    /// </summary>
+    private async Task RetryAsync(CopyRun run, CancellationToken token)
+    {
+        WaitWhilePaused(token);
+        _logger.LogInformation("Reconnecting to try {Count} failed files again.", run.Failed.Count);
+        run.IsRetrying = true;
+        ReportCopy(run, string.Empty, force: true);
+        if (!await _fileTransferService.ReconnectAsync(run.Device.Udid, token))
         {
-            double current = speed.BytesPerSecond;
-            double? remaining = current > 1 ? Math.Max(0, totalBytes - bytes) / current : null;
-            Report(
-                new BackupProgress(
-                    name,
-                    session.SkippedFiles + session.NewFiles + session.FailedFiles,
-                    session.TotalFiles,
-                    Math.Min(bytes, totalBytes),
-                    totalBytes,
-                    current,
-                    remaining,
-                    BackupStatus.InProgress),
-                force);
+            throw new DeviceMediaAccessException(DeviceErrors.Disconnected);
         }
+
+        // An empty file keeps the phone busy for seconds, and the next file can fail because of it. Files that failed in
+        // another way go first, so they get a fair chance.
+        int before = run.Failed.Count;
+        var groups = run.Failed.GroupBy(item => item.Failure!.Kind).OrderBy(group => group.Key == DeviceErrors.EmptyFile).ToList();
+        foreach (var group in groups)
+        {
+            var remaining = new Queue<CopyItem>(group);
+            string? lastKind = null;
+            int sameInARow = 0;
+            while (remaining.Count > 0 && sameInARow < MaxSameFailures)
+            {
+                WaitWhilePaused(token);
+                token.ThrowIfCancellationRequested();
+                var item = remaining.Dequeue();
+                if (await TryCopyAsync(run, item, token))
+                {
+                    sameInARow = 0;
+                    lastKind = null;
+                }
+                else
+                {
+                    sameInARow = item.Failure!.Kind == lastKind ? sameInARow + 1 : 1;
+                    lastKind = item.Failure.Kind;
+                }
+            }
+
+            if (remaining.Count > 0)
+            {
+                _logger.LogWarning(
+                    "Stopped trying again after {Limit} identical failures in a row. {Count} files were not tried a second time. Reason: {Reason}",
+                    MaxSameFailures, remaining.Count, group.Key);
+            }
+        }
+
+        _logger.LogInformation("Trying again copied {Count} of {Total} files.", before - run.Failed.Count, before);
+    }
+
+    /// <summary>
+    /// Copies one file and counts the result. A failed file stays in the list of failures.
+    /// </summary>
+    private async Task<bool> TryCopyAsync(CopyRun run, CopyItem item, CancellationToken token)
+    {
+        ReportCopy(run, item.File.FileName, force: true);
+        long previous = 0;
+        var progress = new InlineProgress(written =>
+        {
+            run.Speed.Add(written - previous);
+            previous = written;
+            ReportCopy(run, item.File.FileName, force: false, written);
+        });
+
+        var failure = await CopyFileAsync(run, item, progress, token);
+        if (failure == null)
+        {
+            if (run.Failed.Remove(item))
+            {
+                run.Session.FailedFiles--;
+            }
+
+            run.FinishedBytes += item.File.FileSize;
+            return true;
+        }
+
+        if (item.Failure == null)
+        {
+            run.Failed.Add(item);
+            run.Session.FailedFiles++;
+        }
+
+        item.Failure = failure;
+        _logger.LogWarning("Could not copy {File}: {Error}", item.File.FileName, failure.Reason);
+        EnsureDestinationStillWorks(run.Settings.DestinationPath, item.File.FileSize);
+        return false;
     }
 
     /// <summary>
     /// Copies one file under a temporary name and stores it. Returns the reason when it could not be copied.
     /// </summary>
-    private async Task<string?> CopyFileAsync(
-        DeviceInfo device,
-        BackupSettings settings,
-        ScannedFile file,
-        BackupSession session,
-        IProgress<long> progress,
-        CancellationToken token)
+    private async Task<CopyFailure?> CopyFileAsync(CopyRun run, CopyItem item, IProgress<long> progress, CancellationToken token)
     {
+        var (device, settings, session) = (run.Device, run.Settings, run.Session);
+        var file = item.File;
         string? received = null;
         try
         {
             var rules = settings.Rules;
-            string destination = PathPattern.Build(
-                settings.DestinationPath, rules.EffectiveFolderPattern, rules.FileNamePattern, device.Name, file);
+            string destination = await GetDestinationAsync(device, settings, item);
             received = BackupStore.GetReceivePath(destination);
 
             var result = await _fileTransferService.TransferFileAsync(device.Udid, file.SourcePath, received, progress, token);
             if (result.DeviceLost)
             {
-                throw new DeviceMediaAccessException("The iPhone was disconnected. Reconnect it and start again to copy the remaining files.");
+                throw new DeviceMediaAccessException(DeviceErrors.Disconnected);
             }
 
             if (!result.Success)
             {
-                return result.ErrorMessage ?? "The file could not be read from the device.";
+                return new CopyFailure(result.ErrorMessage ?? DeviceErrors.NotSent);
             }
 
             if (result.BytesTransferred == 0 && file.FileSize > 0)
             {
-                return "The device returned an empty file. The original may still be in iCloud.";
+                return new CopyFailure(DeviceErrors.EmptyFile);
+            }
+
+            if (result.BytesTransferred < file.FileSize && !IsConverted(item, received, result.BytesTransferred))
+            {
+                return new CopyFailure(DeviceErrors.DescribeShortCopy(result.BytesTransferred, file.FileSize))
+                {
+                    Kind = ShortCopy,
+                    Received = result.BytesTransferred
+                };
             }
 
             if (rules.KeepOriginalDates && file.HasKnownDate)
@@ -452,7 +534,7 @@ public sealed class BackupEngine : IBackupEngine
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException)
         {
-            return ex.Message;
+            return new CopyFailure(ex.Message);
         }
         finally
         {
@@ -462,6 +544,73 @@ public sealed class BackupEngine : IBackupEngine
                 DeleteReceivedFile(received);
             }
         }
+    }
+
+    /// <summary>
+    /// Decides whether a file that is smaller than listed is complete after all, because iOS converted it. That takes two
+    /// transfers with the same length, and a file whose own structure is intact.
+    /// </summary>
+    private bool IsConverted(CopyItem item, string received, long bytes)
+    {
+        if (item.Failure?.Received != bytes || !MediaFileCheck.IsComplete(received))
+        {
+            return false;
+        }
+
+        _logger.LogInformation(
+            "Kept {File}: {Bytes} bytes arrived twice instead of the listed {Listed}, and the file is complete.",
+            item.File.FileName, bytes, item.File.FileSize);
+        return true;
+    }
+
+    /// <summary>
+    /// Gets the wanted path of a file. An edit file goes beside its photo and shares its name, even if that is a "-1" name.
+    /// </summary>
+    private async Task<string> GetDestinationAsync(DeviceInfo device, BackupSettings settings, CopyItem item)
+    {
+        var file = item.File;
+        if (file.MediaType == MediaType.EditFile)
+        {
+            string stem = file.SourcePath[..^file.FileName.Length] + EditFiles.GetPhotoStem(file.FileName);
+            var records = await _manifestRepository.FindByStemAsync(device.Udid, stem);
+
+            // The clip of a Live Photo has the same name, but the edits belong to the still.
+            if ((records.Find(record => !MediaTypeHelper.IsVideoFile(record.FileName)) ?? records.FirstOrDefault()) is { } photo)
+            {
+                string name = Path.GetFileNameWithoutExtension(photo.DestPath).Replace(
+                    Path.GetFileNameWithoutExtension(photo.FileName), Path.GetFileNameWithoutExtension(file.FileName), StringComparison.OrdinalIgnoreCase);
+                return Path.Combine(Path.GetDirectoryName(photo.DestPath)!, name + Path.GetExtension(file.FileName));
+            }
+
+            // The photo is not on record, for example because it failed. Use the name it would get.
+            file = item.Photo == null ? file : item.Photo with { FileName = file.FileName };
+        }
+
+        return PathPattern.Build(
+            settings.DestinationPath, settings.Rules.EffectiveFolderPattern, settings.Rules.FileNamePattern, device.Name, file);
+    }
+
+    private void ReportCopy(CopyRun run, string name, bool force, long written = 0)
+    {
+        // Files that wait for a second try are not finished yet, so neither the count nor the bar runs ahead.
+        var session = run.Session;
+        int waiting = run.IsFinished ? 0 : run.Failed.Count;
+        long bytes = Math.Min(run.FinishedBytes + written, run.TotalBytes);
+        double speed = run.Speed.BytesPerSecond;
+        Report(
+            new BackupProgress(
+                name,
+                session.SkippedFiles + session.NewFiles + session.FailedFiles - waiting,
+                session.TotalFiles,
+                bytes,
+                run.TotalBytes,
+                speed,
+                speed > 1 ? (run.TotalBytes - bytes) / speed : null,
+                BackupStatus.InProgress)
+            {
+                IsRetrying = run.IsRetrying && !run.IsFinished
+            },
+            force);
     }
 
     private void EnsureSpace(string destination, long requiredBytes)
@@ -561,6 +710,58 @@ public sealed class BackupEngine : IBackupEngine
         {
             _logger.LogDebug(ex, "A progress listener failed.");
         }
+    }
+
+    /// <summary>
+    /// One file to copy.
+    /// </summary>
+    /// <param name="file">The file on the device.</param>
+    /// <param name="photo">The photo that an edit file belongs to, if known.</param>
+    private sealed class CopyItem(ScannedFile file, ScannedFile? photo)
+    {
+        public ScannedFile File => file;
+
+        public ScannedFile? Photo => photo;
+
+        /// <summary>Gets or sets why the last try failed, or null when the file was not tried yet.</summary>
+        public CopyFailure? Failure { get; set; }
+    }
+
+    /// <summary>
+    /// Why a file was not copied.
+    /// </summary>
+    /// <param name="Reason">The text for the history.</param>
+    private sealed record CopyFailure(string Reason)
+    {
+        /// <summary>Gets what makes two failures the same. The reason itself can contain file sizes.</summary>
+        public string Kind { get; init; } = Reason;
+
+        /// <summary>Gets how much of an incomplete file arrived.</summary>
+        public long? Received { get; init; }
+    }
+
+    /// <summary>
+    /// The state of one copy run.
+    /// </summary>
+    private sealed class CopyRun(DeviceInfo device, BackupSettings settings, BackupSession session, long totalBytes)
+    {
+        public DeviceInfo Device => device;
+
+        public BackupSettings Settings => settings;
+
+        public BackupSession Session => session;
+
+        public long TotalBytes => totalBytes;
+
+        public long FinishedBytes { get; set; }
+
+        public bool IsRetrying { get; set; }
+
+        public bool IsFinished { get; set; }
+
+        public List<CopyItem> Failed { get; } = [];
+
+        public SpeedMeter Speed { get; } = new();
     }
 
     private sealed class InlineProgress(Action<long> report) : IProgress<long>

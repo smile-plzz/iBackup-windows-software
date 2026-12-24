@@ -10,6 +10,15 @@
 
 If iCloud Photos uses **Optimize iPhone Storage**, some full-resolution originals may not exist locally on the phone. iBackup can only copy media exposed by the iPhone through Windows USB access.
 
+## Some files fail or arrive empty
+
+iBackup tries failed files a second time at the end of a backup. If they still fail, Windows cannot tell which of these is the cause:
+
+- **The original is only in iCloud.** Open the photo on the iPhone so it downloads, or turn off **Optimize iPhone Storage**.
+- **iOS converts files while they are copied.** On the iPhone, open **Settings**, **Apps**, **Photos** and set **Transfer to Mac or PC** to **Keep Originals**. On older iOS, look in **Settings**, **Photos**.
+
+Reconnect the phone, open the backup in **History**, and choose **Try these files again**. If many files fail for the same reason, iBackup stops the second try early and says so in the log.
+
 ## The backup folder cannot be used
 
 iBackup checks the folder before it reads the phone.

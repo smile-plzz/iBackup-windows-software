@@ -155,6 +155,7 @@
                     <TextBlock Style="{StaticResource SupportingTextStyle}" Text="2. Reconnect the cable, and tap Trust when the device asks." />
                     <TextBlock Style="{StaticResource SupportingTextStyle}" Text="3. Install Apple Devices from the Microsoft Store. It includes the USB driver." />
                     <TextBlock Style="{StaticResource SupportingTextStyle}" Text="4. If you use iCloud Photos with Optimize Storage, some originals are only in iCloud and cannot be copied over USB." />
+                    <TextBlock Style="{StaticResource SupportingTextStyle}" Text="5. If files fail or arrive empty, open Settings &gt; Apps &gt; Photos on the device and set Transfer to Mac or PC to Keep Originals. On older iOS, look in Settings &gt; Photos." />
                     <HyperlinkButton Content="Open diagnostic logs" Command="{x:Bind ViewModel.OpenLogsCommand}" />
                 </StackPanel>
             </Expander>

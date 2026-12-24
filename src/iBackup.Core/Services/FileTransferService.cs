@@ -3,7 +3,6 @@ namespace iBackup.Core.Services;
 using System.Diagnostics;
 using iBackup.Core.Interfaces;
 using iBackup.Core.Models;
-using MediaDevices;
 using Microsoft.Extensions.Logging;
 
 /// <summary>
@@ -12,15 +11,33 @@ using Microsoft.Extensions.Logging;
 public sealed class FileTransferService : IFileTransferService
 {
     private const int BufferSize = 64 * 1024; // 64 KB buffer
+
+    /// <summary>Time for the phone to finish or give up what it was doing before it is asked again.</summary>
+    private static readonly TimeSpan RecoveryTime = TimeSpan.FromSeconds(2);
+
+    private readonly DeviceConnections _connections;
     private readonly ILogger<FileTransferService> _logger;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="FileTransferService"/> class.
     /// </summary>
+    /// <param name="connections">The shared device connections.</param>
     /// <param name="logger">The logger instance.</param>
-    public FileTransferService(ILogger<FileTransferService> logger)
+    public FileTransferService(DeviceConnections connections, ILogger<FileTransferService> logger)
     {
+        _connections = connections ?? throw new ArgumentNullException(nameof(connections));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
+    }
+
+    /// <inheritdoc/>
+    public IDisposable KeepConnected(string deviceUdid) => _connections.KeepOpen(deviceUdid);
+
+    /// <inheritdoc/>
+    public async Task<bool> ReconnectAsync(string deviceUdid, CancellationToken ct = default)
+    {
+        _connections.Reset(deviceUdid);
+        await Task.Delay(RecoveryTime, ct);
+        return DeviceConnections.IsAttached(deviceUdid);
     }
 
     /// <inheritdoc/>
@@ -37,17 +54,16 @@ public sealed class FileTransferService : IFileTransferService
 
         var stopwatch = Stopwatch.StartNew();
         long totalBytesWritten = 0;
-        bool disconnectedByUs = false;
         bool createdPartial = false;
-        MediaDevice? mediaDevice = null;
+        SharedConnections<MediaDevices.MediaDevice>.Lease? lease = null;
 
         // Copy under a temporary name, so a crash or power loss never leaves a truncated file that looks complete.
         string partialPath = $"{destinationPath}.{Guid.NewGuid():N}.partial";
 
         try
         {
-            mediaDevice = FindDevice(deviceUdid);
-            if (mediaDevice == null)
+            lease = _connections.Open(deviceUdid);
+            if (lease == null)
             {
                 stopwatch.Stop();
                 return new TransferResult(
@@ -58,12 +74,6 @@ public sealed class FileTransferService : IFileTransferService
                 {
                     DeviceLost = true
                 };
-            }
-
-            if (!mediaDevice.IsConnected)
-            {
-                mediaDevice.Connect();
-                disconnectedByUs = true;
             }
 
             // Ensure target directory exists
@@ -80,7 +90,7 @@ public sealed class FileTransferService : IFileTransferService
                 progress))
             {
                 createdPartial = true;
-                await mediaDevice.DownloadFileAsync(sourcePath, destinationStream, ct);
+                await lease.Device.DownloadFileAsync(sourcePath, destinationStream, ct);
                 await destinationStream.FlushAsync(ct);
                 totalBytesWritten = destinationStream.Length;
                 progress?.Report(totalBytesWritten);
@@ -88,6 +98,12 @@ public sealed class FileTransferService : IFileTransferService
 
             File.Move(partialPath, destinationPath, overwrite: false);
             createdPartial = false;
+
+            if (totalBytesWritten == 0)
+            {
+                // The driver reports a file that the phone never sent as empty. Do not reuse that connection.
+                lease.Retire();
+            }
 
             stopwatch.Stop();
             _logger.LogDebug("Successfully transferred {SourcePath} to {DestinationPath} ({Bytes} bytes in {Duration})",
@@ -113,50 +129,21 @@ public sealed class FileTransferService : IFileTransferService
             _logger.LogError(ex, "Failed to transfer file {SourcePath} to {DestinationPath}.", sourcePath, destinationPath);
             if (createdPartial) CleanupPartialFile(partialPath);
 
+            // The connection may be dead even though the phone is attached, for example after it was plugged in again.
+            lease?.Retire();
             return new TransferResult(
                 Success: false,
                 BytesTransferred: totalBytesWritten,
-                ErrorMessage: ex.Message,
+                ErrorMessage: DeviceErrors.Describe(ex),
                 Duration: stopwatch.Elapsed)
             {
-                DeviceLost = !IsStillConnected(deviceUdid)
+                DeviceLost = !DeviceConnections.IsAttached(deviceUdid)
             };
         }
         finally
         {
-            if (disconnectedByUs && mediaDevice != null && mediaDevice.IsConnected)
-            {
-                try
-                {
-                    mediaDevice.Disconnect();
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogDebug(ex, "Error disconnecting device after file transfer.");
-                }
-            }
+            lease?.Dispose();
         }
-    }
-
-    private static bool IsStillConnected(string deviceUdid)
-    {
-        try
-        {
-            return FindDevice(deviceUdid) != null;
-        }
-        catch (Exception)
-        {
-            return false;
-        }
-    }
-
-    private static MediaDevice? FindDevice(string deviceUdid)
-    {
-        var devices = MediaDeviceManager.Instance.GetDevices() ?? [];
-        return devices.FirstOrDefault(d =>
-            string.Equals(d.DeviceId, deviceUdid, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(d.SerialNumber, deviceUdid, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(d.FriendlyName, deviceUdid, StringComparison.OrdinalIgnoreCase));
     }
 
     private sealed class ProgressFileStream(string path, IProgress<long>? progress)

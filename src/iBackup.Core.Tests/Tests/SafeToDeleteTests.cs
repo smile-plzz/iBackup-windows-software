@@ -91,6 +91,19 @@ public sealed class SafeToDeleteTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task EditFile_FollowsItsPhoto()
+    {
+        var photo = await _files.AddAsync("IMG_0001.HEIC", "picture");
+        var edits = await _files.AddAsync("IMG_0001.AAE", "edits");
+        var listed = Listed(photo) with { EditFiles = [Listed(edits)] };
+
+        (await CheckAsync(listed)).Should().ContainSingle("edits are not a photo of their own").Which.IsSafe.Should().BeTrue();
+
+        File.Delete(edits.DestPath);
+        (await CheckAsync(listed)).Single().Should().BeEquivalentTo(new { Reason = NotSafeReason.PartNotSafe, OtherFile = "IMG_0001.AAE" });
+    }
+
+    [Fact]
     public async Task OneGoodCopyIsEnough_WhenAnotherRecordIsBroken()
     {
         var gone = await _files.AddAsync("IMG_0001.JPG", "one");

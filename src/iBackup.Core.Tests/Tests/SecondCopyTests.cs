@@ -39,13 +39,14 @@ public sealed class SecondCopyTests : IAsyncLifetime
     {
         await _files.AddAsync(@"My iPhone\2026\10\IMG_0001.JPG", "one");
         await _files.AddAsync("IMG_0002.JPG", "two", withHash: false);
+        await _files.AddAsync("IMG_0002.AAE", "edits");
 
         var first = await RunAsync();
         var second = await RunAsync();
 
-        first.Should().BeEquivalentTo(new { Copied = 2, AlreadyThere = 0, Failed = 0 });
-        second.Should().BeEquivalentTo(new { Copied = 0, AlreadyThere = 2, Failed = 0 });
-        SavedFiles.List(Second).Should().Equal("IMG_0002.JPG", @"My iPhone\2026\10\IMG_0001.JPG");
+        first.Should().BeEquivalentTo(new { Copied = 3, AlreadyThere = 0, Failed = 0 });
+        second.Should().BeEquivalentTo(new { Copied = 0, AlreadyThere = 3, Failed = 0 });
+        SavedFiles.List(Second).Should().Equal("IMG_0002.AAE", "IMG_0002.JPG", @"My iPhone\2026\10\IMG_0001.JPG");
         (await ReadAsync(@"My iPhone\2026\10\IMG_0001.JPG")).Should().Be("one");
         File.GetLastWriteTime(Path.Combine(Second, "IMG_0002.JPG")).Should().Be(SavedFiles.Taken);
     }
