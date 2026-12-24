@@ -28,6 +28,6 @@ Your history and settings are kept. iBackup saves a copy of its database before 
 
 ## What was tested
 
-@TESTS@ automated tests pass, and the app was checked with a simulated iPhone. Repeat backups were also replayed on a copy of a real backup database: nothing was copied again.
+332 automated tests pass, and the app was checked with a simulated iPhone. Repeat backups were also replayed on a copy of a real backup database: nothing was copied again.
 
 **Not yet tested in this version:** a real iPhone, over USB or Wi-Fi. That includes saving to Photos, one-tap saving in Safari, and how much faster the scan is. For that reason it is marked as a pre-release.

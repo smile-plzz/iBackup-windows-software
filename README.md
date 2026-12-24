@@ -69,6 +69,7 @@ For a second copy on another drive, open **Settings**, **Second copy**. Files yo
 | Ctrl+1 to Ctrl+5 | Home, Library, Transfer, History, Settings |
 | Ctrl+B | Back up now |
 | Ctrl+F | Search in Library or Settings |
+| Ctrl+V | On Transfer, add copied files to send to the iPhone |
 | Alt+Left | Back |
 
 ## Development
@@ -86,8 +87,10 @@ To try the app without a phone and without touching your real data, use a debug 
 ```powershell
 $env:IBACKUP_DATA_DIR = "$env:TEMP\ibackup-test"   # separate database, logs, and backup folder
 $env:IBACKUP_SIMULATE = "1"                        # pretend iPhone, debug builds only
-$env:IBACKUP_LOOPBACK_ONLY = "1"                   # keep Wi-Fi backup on this PC
+$env:IBACKUP_LOOPBACK_ONLY = "1"                   # keep Wi-Fi transfer on this PC
 ```
+
+Put an empty file in that folder to change the pretend iPhone: `phone-away` unplugs it, `phone-healthy` makes every file arrive complete, and `phone-slow` slows down reading its list.
 
 ## Documentation
 
