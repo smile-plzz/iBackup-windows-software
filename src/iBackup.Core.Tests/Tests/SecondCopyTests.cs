@@ -223,18 +223,78 @@ public sealed class SecondCopyTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task DamagedMainFile_NeverBecomesTheSecondCopy()
+    public async Task ChangedMainFile_IsCopied_WhenThereIsNoEarlierCopy()
     {
-        var copied = await _files.AddAsync("IMG_0001.JPG", "good");
-        var thereAlready = await _files.AddAsync("IMG_0002.JPG", "good");
-        await File.WriteAllTextAsync(copied.DestPath, "damaged");
-        await File.WriteAllTextAsync(thereAlready.DestPath, "damaged");
-        await File.WriteAllTextAsync(Path.Combine(Second, "IMG_0002.JPG"), "damaged");
+        var edited = await _files.AddAsync("IMG_0001.JPG", "from the phone");
+        await File.WriteAllTextAsync(edited.DestPath, "edited on the PC");
+        var names = new List<string>();
+        var progress = new DirectProgress<SecondCopyProgress>(value => names.Add(value.FileName));
 
-        (await RunAsync()).Should().BeEquivalentTo(new { ChangedInMain = 2, Copied = 0, AlreadyThere = 0 });
+        (await RunAsync()).Should().BeEquivalentTo(new { Copied = 1, ChangedInMain = 0, ChangedCopied = 1 });
+        var again = await _copier.RunAsync(Second, [_files.Main], progress);
 
-        SavedFiles.List(Second).Should().Equal("IMG_0002.JPG");
-        (await _database.Repository.GetSecondCopiesAsync(Second)).Should().BeEmpty();
+        (await ReadAsync("IMG_0001.JPG")).Should().Be("edited on the PC");
+        again.Should().BeEquivalentTo(new { Copied = 0, AlreadyThere = 1, ChangedInMain = 0, ChangedCopied = 0 });
+        names.Should().Equal([string.Empty], "nothing is read again without a new change");
+
+        // From now on this is the earlier copy.
+        await File.WriteAllTextAsync(edited.DestPath, "edited once more");
+        (await RunAsync()).Should().BeEquivalentTo(new { Copied = 0, ChangedInMain = 1 });
+        (await ReadAsync("IMG_0001.JPG")).Should().Be("edited on the PC");
+    }
+
+    [Fact]
+    public async Task ChangedMainFile_IsNotCopied_WhenAGoodCopyIsThereWithoutARecord()
+    {
+        var edited = await _files.AddAsync("IMG_0001.JPG", "from the phone");
+        await File.WriteAllTextAsync(Path.Combine(Second, "IMG_0001.JPG"), "from the phone");
+        await File.WriteAllTextAsync(edited.DestPath, "damaged");
+
+        (await RunAsync()).Should().BeEquivalentTo(new { Copied = 0, ChangedInMain = 1 });
+
+        SavedFiles.List(Second).Should().Equal("IMG_0001.JPG");
+    }
+
+    [Fact]
+    public async Task CopyOfAChangedFile_IsKept_WhenTheMainFileGetsItsOldContentBack()
+    {
+        var file = await _files.AddAsync("IMG_0001.JPG", "from the phone");
+        await File.WriteAllTextAsync(file.DestPath, "edited");
+        await RunAsync();
+        await File.WriteAllTextAsync(file.DestPath, "from the phone");
+
+        (await RunAsync()).Should().BeEquivalentTo(new { Copied = 1, Replaced = 0, KeptBoth = 1 });
+
+        _database.Bin.Files.Should().BeEmpty("the edit exists nowhere else");
+        (await ReadAsync("IMG_0001.JPG")).Should().Be("edited");
+        (await ReadAsync("IMG_0001-1.JPG")).Should().Be("from the phone");
+    }
+
+    [Fact]
+    public async Task EmptyMainFile_IsNotCopied()
+    {
+        var file = await _files.AddAsync("IMG_0001.JPG", "good");
+        await File.WriteAllTextAsync(file.DestPath, string.Empty);
+
+        (await RunAsync()).Should().BeEquivalentTo(new { Copied = 0, MissingInMain = 1 });
+    }
+
+    [Fact]
+    public async Task Message_SaysWhichVersionTheSecondCopyHas()
+    {
+        var kept = await _files.AddAsync("IMG_0001.JPG", "one");
+        using var service = CreateService(await CreateSettingsAsync());
+        service.Update();
+        await service.WaitAsync();
+        await File.WriteAllTextAsync(kept.DestPath, "one, edited");
+        var copied = await _files.AddAsync("IMG_0002.JPG", "two");
+        await File.WriteAllTextAsync(copied.DestPath, "two, edited");
+
+        service.Update();
+        await service.WaitAsync();
+
+        service.Status.Message.Should().Contain("1 file was changed on this PC, and its second copy is the version from before.")
+            .And.Contain("1 file was changed on this PC before it had a second copy. The changed version was copied.");
     }
 
     [Fact]

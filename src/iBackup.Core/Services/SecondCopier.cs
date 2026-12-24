@@ -34,11 +34,14 @@ public sealed class SecondCopyResult
     /// <summary>Gets how many of the copied files left an older version or another file beside them.</summary>
     public int KeptBoth { get; internal set; }
 
-    /// <summary>Gets the number of files that are gone from the main backup. Their second copies are kept.</summary>
+    /// <summary>Gets the number of files that are gone from the main backup, or empty there. Their second copies are kept.</summary>
     public int MissingInMain { get; internal set; }
 
-    /// <summary>Gets the number of files that were changed on this PC. Their earlier second copies are kept.</summary>
+    /// <summary>Gets the number of files that were changed on this PC and not copied, because an earlier second copy is kept.</summary>
     public int ChangedInMain { get; internal set; }
+
+    /// <summary>Gets how many of the copied files were changed on this PC before they had a second copy.</summary>
+    public int ChangedCopied { get; internal set; }
 
     /// <summary>Gets the number of backed up files outside the backup folders in use, which are not copied.</summary>
     public int Outside { get; internal set; }
@@ -119,8 +122,8 @@ public sealed class SecondCopier
         run.Report(string.Empty, run.Pending.Count);
         var result = run.Result;
         _logger.LogInformation(
-            "Updated the second copy: {Copied} copied ({Replaced} replaced, {KeptBoth} kept beside another file), {There} already there, {Missing} missing and {Changed} changed in the main backup, {Outside} outside it, {Failed} failed.",
-            result.Copied, result.Replaced, result.KeptBoth, result.AlreadyThere, result.MissingInMain, result.ChangedInMain, result.Outside, result.Failed);
+            "Updated the second copy: {Copied} copied ({Replaced} replaced, {KeptBoth} kept beside another file), {There} already there, {Missing} missing and {Changed} changed in the main backup, {ChangedCopied} changed before the first copy, {Outside} outside it, {Failed} failed.",
+            result.Copied, result.Replaced, result.KeptBoth, result.AlreadyThere, result.MissingInMain, result.ChangedInMain, result.ChangedCopied, result.Outside, result.Failed);
         return result;
     }
 
@@ -157,7 +160,7 @@ public sealed class SecondCopier
             }
 
             var info = new FileInfo(file.Key);
-            if (!info.Exists)
+            if (!info.Exists || info.Length == 0)
             {
                 run.Result.MissingInMain++;
             }
@@ -174,10 +177,14 @@ public sealed class SecondCopier
         run.BytesTotal = run.Pending.Sum(file => file.Size);
     }
 
+    /// <summary>
+    /// Compares sizes and dates. A fingerprint that differs from the record means a new version, unless the main file was
+    /// changed after its last backup. Then the record no longer describes it, and the second copy has the changed file.
+    /// </summary>
     private static bool IsUpToDate(Run run, SecondCopyRecord known, FileInfo main, IEnumerable<BackupFileRecord> records) =>
         known.FileSize == main.Length
         && known.MainModifiedUtc == main.LastWriteTimeUtc
-        && records.All(record => record.Sha256Hash == null || record.Sha256Hash == known.Sha256Hash)
+        && records.All(record => record.Sha256Hash == null || record.Sha256Hash == known.Sha256Hash || known.MainModifiedUtc > record.BackupDate.ToUniversalTime())
         && new FileInfo(run.GetPath(known.CopyPath)) is { Exists: true } copy
         && copy.Length == known.FileSize;
 
@@ -218,16 +225,18 @@ public sealed class SecondCopier
 
         if (!run.Known.TryGetValue(file.MainPath, out var known) || run.GetPath(known.CopyPath) is not { } current || !File.Exists(current))
         {
-            if (await FindExistingAsync(run, file) is var (path, hash))
+            if (await FindExistingAsync(run, file, records) is var (path, hash, isEarlier))
             {
-                if (!IsAsRecorded(file.MainPath, hash, records))
+                await RememberAsync(run, file, records, path, hash);
+                if (isEarlier)
                 {
                     run.Result.ChangedInMain++;
-                    return;
+                }
+                else
+                {
+                    run.Result.AlreadyThere++;
                 }
 
-                await RememberAsync(run, file, records, path, hash);
-                run.Result.AlreadyThere++;
                 return;
             }
 
@@ -245,7 +254,7 @@ public sealed class SecondCopier
         }
 
         bool isCopyIntact = copyHash == known.Sha256Hash;
-        if (!IsAsRecorded(file.MainPath, mainHash, records) && isCopyIntact)
+        if (!IsAsRecorded(new FileInfo(file.MainPath).Length, mainHash, records) && isCopyIntact)
         {
             // Someone edited the main file, or it is damaged. The copy from before is worth more than another one of that.
             run.Result.ChangedInMain++;
@@ -261,24 +270,34 @@ public sealed class SecondCopier
     /// <summary>
     /// Finds a copy that is there already, for example after iBackup lost its database or the drive got another letter.
     /// </summary>
-    private static async Task<(string Path, string Hash)?> FindExistingAsync(Run run, PendingFile file)
+    /// <returns>A copy of the main file, or else an earlier copy from before the main file was changed.</returns>
+    private static async Task<(string Path, string Hash, bool IsEarlier)?> FindExistingAsync(Run run, PendingFile file, List<BackupFileRecord> records)
     {
         string? mainHash = null;
+        (string Path, string Hash, bool IsEarlier)? earlier = null;
         foreach (string path in BackupStore.FindNumberedFiles(run.GetPath(file.Relative)))
         {
-            if (new FileInfo(path).Length != file.Size || run.IsClaimedByOther(path, file.MainPath))
+            long length = new FileInfo(path).Length;
+            bool hasRecordedSize = records.Exists(record => record.Sha256Hash != null && record.FileSize == length);
+            if ((length != file.Size && !hasRecordedSize) || run.IsClaimedByOther(path, file.MainPath))
             {
                 continue;
             }
 
+            string hash = await GetHashAsync(path, run.Token);
             mainHash ??= await GetHashAsync(file.MainPath, run.Token);
-            if (await GetHashAsync(path, run.Token) == mainHash)
+            if (hash == mainHash)
             {
-                return (path, mainHash);
+                return (path, hash, false);
+            }
+
+            if (hasRecordedSize && records.Exists(record => record.Sha256Hash == hash))
+            {
+                earlier ??= (path, hash, true);
             }
         }
 
-        return null;
+        return earlier;
     }
 
     /// <summary>
@@ -311,14 +330,16 @@ public sealed class SecondCopier
                 throw new IOException($"The copy of {Path.GetFileName(file.MainPath)} did not match after writing. The drive may be failing.");
             }
 
-            if (!IsAsRecorded(file.MainPath, hash, records))
-            {
-                run.Result.ChangedInMain++;
-                return;
-            }
-
+            bool isChanged = !IsAsRecorded(new FileInfo(temporary).Length, hash, records);
             if (older != null)
             {
+                if (isChanged)
+                {
+                    // It was changed since it was compared.
+                    run.Result.ChangedInMain++;
+                    return;
+                }
+
                 run.Token.ThrowIfCancellationRequested();
                 if (MoveOlderAway(older))
                 {
@@ -338,6 +359,10 @@ public sealed class SecondCopier
 
             await RememberAsync(run, file, records, final, hash);
             run.Result.Copied++;
+            if (isChanged)
+            {
+                run.Result.ChangedCopied++;
+            }
         }
         finally
         {
@@ -377,15 +402,19 @@ public sealed class SecondCopier
     {
         var main = new FileInfo(file.MainPath);
         var record = records.Find(record => record.SessionId != null) ?? records[0];
+        long length = new FileInfo(path).Length;
+
+        // A changed file is not a version from the phone, so no later version may replace its copy.
+        string photo = IsAsRecorded(length, hash, records) ? GetPhoto(record) : string.Empty;
         var copy = new SecondCopyRecord(
-            file.MainPath, main.Exists ? main.LastWriteTimeUtc : default, Path.GetRelativePath(run.Folder, path), new FileInfo(path).Length, hash, GetPhoto(record), record.SourceSize);
+            file.MainPath, main.Exists ? main.LastWriteTimeUtc : default, Path.GetRelativePath(run.Folder, path), length, hash, photo, record.SourceSize);
         await _repository.SaveSecondCopyAsync(run.Folder, copy);
         run.Known[file.MainPath] = copy;
         run.Claimed[path] = file.MainPath;
     }
 
-    private static bool IsAsRecorded(string path, string hash, List<BackupFileRecord> records) => records.Exists(record =>
-        record.Sha256Hash != null ? record.Sha256Hash == hash : new FileInfo(path) is { Exists: true } file && file.Length == record.FileSize);
+    private static bool IsAsRecorded(long length, string hash, List<BackupFileRecord> records) =>
+        records.Exists(record => record.Sha256Hash != null ? record.Sha256Hash == hash : record.FileSize == length);
 
     /// <summary>
     /// Identifies a photo across its versions. Without a capture date the same path can be another photo, so there is no identity.
