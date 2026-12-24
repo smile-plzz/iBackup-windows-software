@@ -4,6 +4,7 @@ using System.Collections.Concurrent;
 using System.Globalization;
 using System.Net;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
 using System.Text.RegularExpressions;
 using iBackup.Core.Exceptions;
 using iBackup.Core.Interfaces;
@@ -13,17 +14,27 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using QRCoder;
+using ListenOptions = Microsoft.AspNetCore.Server.Kestrel.Core.ListenOptions;
 
 /// <summary>
-/// Wi-Fi backup page, hosted with Kestrel so it works without admin rights.
+/// Wi-Fi pages for sending photos to this PC and getting files from it, hosted with Kestrel so it works without admin rights.
 /// </summary>
 public sealed partial class LocalWirelessServer : ILocalWirelessServer
 {
     private const string KeyHeader = "X-iBackup-Key";
+    private const string ReceivePath = "/get";
     private const int SignatureBlock = 64 * 1024;
     private const long ReservedBytes = 200L * 1024 * 1024;
     private static readonly TimeSpan IdleLimit = TimeSpan.FromSeconds(60);
-    private static readonly Lazy<string> Page = new(ReadPage);
+
+    // These hold no secrets. Every other address needs pairing.
+    private static readonly Dictionary<string, (string Type, Lazy<byte[]> Content)> Pages = new()
+    {
+        ["/"] = ("text/html", new(() => ReadResource("companion.html"))),
+        [ReceivePath] = ("text/html", new(() => ReadResource("receive.html"))),
+        ["/page.css"] = ("text/css", new(() => ReadResource("page.css"))),
+        ["/page.js"] = ("text/javascript", new(() => ReadResource("page.js")))
+    };
 
     private readonly IManifestRepository _repository;
     private readonly BackupStore _store;
@@ -72,6 +83,15 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
     public string PairingUrl => _running is { } running ? $"{running.Url}/?k={running.Key}" : string.Empty;
 
     /// <inheritdoc/>
+    public OutgoingFiles Outgoing { get; } = new();
+
+    /// <inheritdoc/>
+    public string ReceiveUrl => _running is { } running ? running.Url + ReceivePath : string.Empty;
+
+    /// <inheritdoc/>
+    public string OneTapUrl => _running?.OneTap?.Url ?? string.Empty;
+
+    /// <inheritdoc/>
     public async Task StartAsync(WirelessOptions options, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(options);
@@ -95,7 +115,10 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
             BackupFolder.Prepare(options.DestinationPath);
             string key = Convert.ToHexString(RandomNumberGenerator.GetBytes(16)).ToLowerInvariant();
             string pin = options.Pin ?? PairingGuard.CreatePin();
-            var app = Build(options, key, new PairingGuard(pin));
+            var guard = new PairingGuard(pin);
+            var outgoing = new OutgoingPages(Outgoing, () => OneTapUrl);
+            WebApplication BuildSite(int sitePort, X509Certificate2? certificate) => Build(options, sitePort, certificate, key, guard, outgoing);
+            var app = BuildSite(options.Port, null);
 
             try
             {
@@ -108,9 +131,9 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
                 throw new IOException($"Port {options.Port} is not available. Choose another port in Settings, under Wi-Fi backup.", ex);
             }
 
-            int port = new Uri(app.Urls.First().Replace("[::]", "localhost", StringComparison.Ordinal)).Port;
+            int port = ReadPort(app);
             var stopping = new CancellationTokenSource();
-            _running = new Running(app, $"http://{host}:{port}", key, pin, stopping);
+            _running = new Running(app, host, $"http://{host}:{port}", key, pin, stopping, BuildSite);
             _ = CloseIdleTransfersAsync(stopping.Token);
             _logger.LogInformation("Wi-Fi backup is available on port {Port}.", port);
         }
@@ -135,12 +158,12 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
 
             _running = null;
             await running.Stopping.CancelAsync();
-            using (var limit = new CancellationTokenSource(TimeSpan.FromSeconds(3)))
+            await CloseAsync(running.App);
+            if (running.OneTap is { } oneTap)
             {
-                await running.App.StopAsync(limit.Token);
+                await CloseAsync(oneTap);
             }
 
-            await running.App.DisposeAsync();
             running.Stopping.Dispose();
             foreach (string client in _transfers.Keys)
             {
@@ -158,14 +181,72 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
     }
 
     /// <inheritdoc/>
-    public byte[] CreateQrCode()
+    public async Task StartOneTapAsync(int port, string certificateFolder)
     {
-        if (!IsRunning)
+        ArgumentException.ThrowIfNullOrWhiteSpace(certificateFolder);
+        await _stateGate.WaitAsync();
+        try
+        {
+            if (_running is not { OneTap: null } running)
+            {
+                return;
+            }
+
+            X509Certificate2? certificate = null;
+            WebApplication? app = null;
+            try
+            {
+                certificate = await LocalCertificate.GetAsync(certificateFolder, IPAddress.Parse(running.Host), DateTimeOffset.Now);
+                app = running.BuildSite(port, certificate);
+                await app.StartAsync();
+                _running = running with { OneTap = new OneTapSite(app, $"https://{running.Host}:{ReadPort(app)}", certificate) };
+            }
+            catch (Exception ex)
+            {
+                if (app != null)
+                {
+                    await app.DisposeAsync();
+                }
+
+                certificate?.Dispose();
+                _logger.LogError(ex, "One-tap saving could not start on port {Port}.", port);
+                throw new IOException($"One-tap saving could not start. Port {port} may be in use. The other ways to save still work.", ex);
+            }
+        }
+        finally
+        {
+            _stateGate.Release();
+        }
+    }
+
+    /// <inheritdoc/>
+    public async Task StopOneTapAsync()
+    {
+        await _stateGate.WaitAsync();
+        try
+        {
+            if (_running is { OneTap: { } oneTap } running)
+            {
+                _running = running with { OneTap = null };
+                await CloseAsync(oneTap);
+            }
+        }
+        finally
+        {
+            _stateGate.Release();
+        }
+    }
+
+    /// <inheritdoc/>
+    public byte[] CreateQrCode(bool forReceiving = false)
+    {
+        if (_running is not { } running)
         {
             return [];
         }
 
-        using var data = QRCodeGenerator.GenerateQrCode(PairingUrl, QRCodeGenerator.ECCLevel.M);
+        string address = forReceiving ? $"{running.Url}{ReceivePath}?k={running.Key}" : PairingUrl;
+        using var data = QRCodeGenerator.GenerateQrCode(address, QRCodeGenerator.ECCLevel.M);
         using var code = new PngByteQRCode(data);
         return code.GetGraphic(12);
     }
@@ -197,7 +278,23 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
         return hash.ToString("x8", CultureInfo.InvariantCulture);
     }
 
-    private WebApplication Build(WirelessOptions options, string key, PairingGuard guard)
+    private static int ReadPort(WebApplication app) => new Uri(app.Urls.First().Replace("[::]", "localhost", StringComparison.Ordinal)).Port;
+
+    private static async Task CloseAsync(WebApplication app)
+    {
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(3));
+        await app.StopAsync(limit.Token);
+        await app.DisposeAsync();
+    }
+
+    private static async Task CloseAsync(OneTapSite site)
+    {
+        await CloseAsync(site.App);
+        site.Certificate.Dispose();
+    }
+
+    private WebApplication Build(
+        WirelessOptions options, int port, X509Certificate2? certificate, string key, PairingGuard guard, OutgoingPages outgoing)
     {
         var builder = WebApplication.CreateSlimBuilder(new WebApplicationOptions { Args = [], ContentRootPath = AppContext.BaseDirectory });
         builder.Logging.ClearProviders();
@@ -205,15 +302,24 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
         {
             kestrel.AddServerHeader = false;
             kestrel.Limits.MaxRequestBodySize = null;
+            void Configure(ListenOptions listen)
+            {
+                if (certificate != null)
+                {
+                    listen.UseHttps(certificate);
+                }
+            }
+
             if (options.LoopbackOnly)
             {
-                kestrel.Listen(IPAddress.Loopback, options.Port);
+                kestrel.Listen(IPAddress.Loopback, port, Configure);
             }
             else
             {
-                kestrel.ListenAnyIP(options.Port);
+                kestrel.ListenAnyIP(port, Configure);
             }
         });
+        builder.WebHost.UseKestrelHttpsConfiguration();
 
         var app = builder.Build();
         app.Use(async (context, next) =>
@@ -222,10 +328,11 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
             context.Response.Headers["Referrer-Policy"] = "no-referrer";
             context.Response.Headers["X-Content-Type-Options"] = "nosniff";
             context.Response.Headers["X-Frame-Options"] = "DENY";
+            context.Response.Headers["Cross-Origin-Resource-Policy"] = "same-origin";
 
             string path = context.Request.Path;
-            bool isOpen = path is "/" or "/api/pair";
-            if (!isOpen && !PairingGuard.Matches(context.Request.Headers[KeyHeader], key))
+            bool isOpen = path == "/api/pair" || Pages.ContainsKey(path);
+            if (!isOpen && !PairingGuard.Matches(context.Request.Headers[KeyHeader], key) && !outgoing.Allows(context))
             {
                 await FailAsync(context, StatusCodes.Status401Unauthorized, "Pair this device again.");
                 return;
@@ -242,11 +349,16 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
             }
         });
 
-        app.MapGet("/", (HttpContext context) =>
+        foreach (var (path, page) in Pages)
         {
-            context.Response.ContentType = "text/html; charset=utf-8";
-            return context.Response.WriteAsync(Page.Value);
-        });
+            app.MapGet(path, async (HttpContext context) =>
+            {
+                context.Response.ContentType = page.Type + "; charset=utf-8";
+                await context.Response.Body.WriteAsync(page.Content.Value, context.RequestAborted);
+            });
+        }
+
+        outgoing.Map(app);
         app.MapPost("/api/pair", (HttpContext context) => PairAsync(context, guard, key));
         app.MapGet("/api/status", (HttpContext context) =>
         {
@@ -549,12 +661,13 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
         return DateTime.Now;
     }
 
-    private static string ReadPage()
+    private static byte[] ReadResource(string name)
     {
-        using var stream = typeof(LocalWirelessServer).Assembly.GetManifestResourceStream("iBackup.Core.Web.companion.html")
+        using var stream = typeof(LocalWirelessServer).Assembly.GetManifestResourceStream("iBackup.Core.Web." + name)
             ?? throw new InvalidOperationException("The Wi-Fi backup page is missing from this build.");
-        using var reader = new StreamReader(stream);
-        return reader.ReadToEnd();
+        using var content = new MemoryStream();
+        stream.CopyTo(content);
+        return content.ToArray();
     }
 
     [GeneratedRegex("^[a-z0-9]{8,32}$")]
@@ -562,7 +675,20 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
 
     private sealed record PairRequest(string? Pin);
 
-    private sealed record Running(WebApplication App, string Url, string Key, string Pin, CancellationTokenSource Stopping);
+    private sealed record Running(
+        WebApplication App,
+        string Host,
+        string Url,
+        string Key,
+        string Pin,
+        CancellationTokenSource Stopping,
+        Func<int, X509Certificate2?, WebApplication> BuildSite,
+        OneTapSite? OneTap = null);
+
+    /// <summary>
+    /// The same pages over HTTPS, which Safari requires before a page may open the share sheet with files.
+    /// </summary>
+    private sealed record OneTapSite(WebApplication App, string Url, X509Certificate2 Certificate);
 
     /// <summary>
     /// A group of files sent by one device, shown as one entry in History.
