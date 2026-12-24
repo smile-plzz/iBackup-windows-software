@@ -11,6 +11,7 @@ using iBackup.Core.Services;
 
 /// <summary>
 /// A pretend iPhone for development. Set IBACKUP_SIMULATE=1 in a debug build, and IBACKUP_DATA_DIR to a test folder.
+/// A file named "phone-away" in that folder unplugs it, and one named "phone-healthy" makes every file arrive complete.
 /// </summary>
 public sealed class SimulatedPhone(ISettingsStore settings) : IDeviceMonitor, IMediaScanner, IFileTransferService
 {
@@ -40,6 +41,7 @@ public sealed class SimulatedPhone(ISettingsStore settings) : IDeviceMonitor, IM
     private readonly Dictionary<string, (ScannedFile File, byte[] Bytes)> _files = CreateFiles();
     private bool _hasFailed;
     private bool _isConnected;
+    private bool _isStopped;
 
     /// <inheritdoc/>
     public event EventHandler<DeviceInfo>? DeviceConnected;
@@ -57,14 +59,13 @@ public sealed class SimulatedPhone(ISettingsStore settings) : IDeviceMonitor, IM
         }
 
         await settings.UpdateDeviceAsync(Phone.Udid, device => device.DestinationPath = Path.Combine(AppPaths.DataDirectory, "Simulated"));
-        await Task.Delay(1500, ct);
-        _isConnected = true;
-        DeviceConnected?.Invoke(this, Phone);
+        _ = Task.Run(FollowCableAsync, CancellationToken.None);
     }
 
     /// <inheritdoc/>
     public Task StopMonitoringAsync()
     {
+        _isStopped = true;
         _isConnected = false;
         DeviceDisconnected?.Invoke(this, Phone.Udid);
         return Task.CompletedTask;
@@ -105,7 +106,8 @@ public sealed class SimulatedPhone(ISettingsStore settings) : IDeviceMonitor, IM
         string deviceUdid, string sourcePath, string destinationPath, IProgress<long>? progress = null, CancellationToken ct = default)
     {
         await Task.Delay(150, ct);
-        if (sourcePath.EndsWith(FailsOnce, StringComparison.Ordinal) && !_hasFailed)
+        bool isHealthy = HasMark("phone-healthy");
+        if (!isHealthy && sourcePath.EndsWith(FailsOnce, StringComparison.Ordinal) && !_hasFailed)
         {
             _hasFailed = true;
             return new TransferResult(false, 0, DeviceErrors.NotSent, TimeSpan.Zero);
@@ -117,12 +119,12 @@ public sealed class SimulatedPhone(ISettingsStore settings) : IDeviceMonitor, IM
         }
 
         byte[] bytes = _files[sourcePath].Bytes;
-        if (sourcePath.EndsWith(AlwaysEmpty, StringComparison.Ordinal))
+        if (!isHealthy && sourcePath.EndsWith(AlwaysEmpty, StringComparison.Ordinal))
         {
             await Task.Delay(1000, ct);
             bytes = [];
         }
-        else if (sourcePath.EndsWith(CutOff, StringComparison.Ordinal))
+        else if (!isHealthy && sourcePath.EndsWith(CutOff, StringComparison.Ordinal))
         {
             bytes = bytes[..(bytes.Length / 2)];
         }
@@ -136,6 +138,27 @@ public sealed class SimulatedPhone(ISettingsStore settings) : IDeviceMonitor, IM
     /// <inheritdoc/>
     public void Dispose()
     {
+    }
+
+    private static bool HasMark(string name) => File.Exists(Path.Combine(AppPaths.DataDirectory, name));
+
+    private async Task FollowCableAsync()
+    {
+        while (!_isStopped)
+        {
+            await Task.Delay(1500);
+            bool isPlugged = !HasMark("phone-away");
+            if (isPlugged && !_isConnected)
+            {
+                _isConnected = true;
+                DeviceConnected?.Invoke(this, Phone);
+            }
+            else if (!isPlugged && _isConnected)
+            {
+                _isConnected = false;
+                DeviceDisconnected?.Invoke(this, Phone.Udid);
+            }
+        }
     }
 
     private static Dictionary<string, (ScannedFile File, byte[] Bytes)> CreateFiles()
