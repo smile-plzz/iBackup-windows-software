@@ -35,3 +35,10 @@
 - Redesigned the app, and added preview, library, session details, verification, and customization.
 - Verification: 114 core tests passed. The app was checked with a simulated phone in light, dark, narrow, and compact layouts. The migration ran on a copy of a real older database. The phone page was checked in a desktop browser.
 - Not verified: a real iPhone over USB or Wi-Fi, and the Windows Firewall prompt.
+
+## [2026-12-24] v0.4.0
+
+- In the first real USB backup with 0.3.0, a run of JPGs failed. The cause is not proven; originals that are only in iCloud fit best.
+- Added one set of rules for saved and replaced files (table in CLAUDE.md), Send to iPhone, relinking, second copy, duplicate review, and the safe to delete report.
+- Two rounds of independent review of the file rules found and closed problems with unknown sizes, incomplete files, and lost drives.
+- Next: real iPhone test, then .NET 10 in 0.4.1.
