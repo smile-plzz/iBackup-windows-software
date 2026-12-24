@@ -1,6 +1,7 @@
 namespace iBackup.App.Views;
 
 using iBackup.App.ViewModels;
+using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
 /// <summary>
@@ -19,4 +20,6 @@ public sealed partial class WirelessPage : Page
 
     /// <summary>Gets the page state.</summary>
     public WirelessViewModel ViewModel { get; }
+
+    private void Send_Click(object sender, RoutedEventArgs e) => App.MainWindow?.Open(typeof(SendPage));
 }

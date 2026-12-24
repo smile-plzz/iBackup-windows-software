@@ -180,6 +180,7 @@ public partial class App : Application
             services.AddSingleton<Notifier>();
             services.AddSingleton<MainViewModel>();
             services.AddSingleton<WirelessViewModel>();
+            services.AddSingleton<SendViewModel>();
             services.AddTransient<SettingsViewModel>();
             services.AddTransient<HistoryViewModel>();
             services.AddTransient<SessionViewModel>();

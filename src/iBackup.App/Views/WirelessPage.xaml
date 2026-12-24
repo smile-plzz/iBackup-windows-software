@@ -73,6 +73,20 @@
                 </Grid>
             </Border>
 
+            <Border Style="{StaticResource SurfaceCardStyle}">
+                <Grid ColumnSpacing="24">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <StackPanel Spacing="2" VerticalAlignment="Center">
+                        <TextBlock Text="The other way" Style="{StaticResource SectionTitleStyle}" />
+                        <TextBlock Text="Get photos and videos from this PC onto the phone." Style="{StaticResource CaptionStyle}" />
+                    </StackPanel>
+                    <Button Grid.Column="1" Content="Send to iPhone" Click="Send_Click" VerticalAlignment="Center" />
+                </Grid>
+            </Border>
+
             <Border Style="{StaticResource SurfaceCardStyle}" Visibility="{x:Bind h:Show.IfText(ViewModel.CurrentFile), Mode=OneWay}">
                 <StackPanel Spacing="8">
                     <TextBlock Text="{x:Bind ViewModel.CurrentFile, Mode=OneWay}" TextTrimming="CharacterEllipsis" />
