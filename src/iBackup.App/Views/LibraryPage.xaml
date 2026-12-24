@@ -4,7 +4,8 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:h="using:iBackup.App.Helpers"
     xmlns:core="using:iBackup.Core.Models"
-    xmlns:vm="using:iBackup.App.ViewModels">
+    xmlns:vm="using:iBackup.App.ViewModels"
+    NavigationCacheMode="Enabled">
 
     <Grid Margin="{StaticResource PageMargin}" RowSpacing="12">
         <Grid.RowDefinitions>
@@ -33,7 +34,7 @@
                         <MenuFlyoutItem Text="Review duplicates" Click="Duplicates_Click"
                                         ToolTipService.ToolTip="Find identical files and keep one of each" />
                         <MenuFlyoutItem Text="Safe to delete report" Click="SafeToDelete_Click"
-                                        ToolTipService.ToolTip="See which files on your phone have a checked copy on this PC" />
+                                        ToolTipService.ToolTip="See which files on your iPhone have a checked copy on this PC" />
                     </MenuFlyout>
                 </DropDownButton.Flyout>
             </DropDownButton>
@@ -43,7 +44,7 @@
             <StackPanel Orientation="Horizontal" Spacing="8" Padding="0,0,0,12">
                 <TextBox x:Name="SearchBox" PlaceholderText="Search file names" Width="200" AutomationProperties.Name="Search file names"
                          Text="{x:Bind ViewModel.Search, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-                <ComboBox ItemsSource="{x:Bind ViewModel.Devices}" SelectedIndex="{x:Bind ViewModel.DeviceIndex, Mode=TwoWay}" AutomationProperties.Name="Device">
+                <ComboBox ItemsSource="{x:Bind ViewModel.Devices, Mode=OneWay}" SelectedIndex="{x:Bind ViewModel.DeviceIndex, Mode=TwoWay}" AutomationProperties.Name="Device">
                     <ComboBox.ItemTemplate>
                         <DataTemplate x:DataType="core:KnownDevice">
                             <TextBlock Text="{x:Bind Name}" />

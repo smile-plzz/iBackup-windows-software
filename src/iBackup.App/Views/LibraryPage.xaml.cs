@@ -6,7 +6,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 
 /// <summary>
-/// Backed up photos and videos.
+/// Backed up photos and videos. The frame keeps this page, so filters and scroll position survive navigation.
 /// </summary>
 public sealed partial class LibraryPage : Page, ISearchablePage
 {
@@ -17,7 +17,11 @@ public sealed partial class LibraryPage : Page, ISearchablePage
         SecondCopy = App.GetService<SecondCopyViewModel>();
         InitializeComponent();
         Unloaded += (_, _) => Bindings.StopTracking();
-        Loaded += async (_, _) => await ViewModel.LoadAsync();
+        Loaded += async (_, _) =>
+        {
+            Bindings.Update();
+            await ViewModel.LoadAsync();
+        };
     }
 
     /// <summary>Gets the page state.</summary>

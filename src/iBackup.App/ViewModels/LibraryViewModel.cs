@@ -118,6 +118,8 @@ public sealed partial class LibraryItems(IManifestRepository repository, Library
 /// </summary>
 public sealed partial class LibraryViewModel(IManifestRepository repository, BackupVerifier verifier) : ObservableObject
 {
+    private static readonly KnownDevice AllDevices = new(string.Empty, "All devices");
+
     private static readonly MediaType[][] TypeFilters =
     [
         [],
@@ -130,6 +132,7 @@ public sealed partial class LibraryViewModel(IManifestRepository repository, Bac
 
     private bool _isLoaded;
     private int _version;
+    private LibrarySummary? _shown;
 
     [ObservableProperty]
     private LibraryItems? _items;
@@ -142,6 +145,10 @@ public sealed partial class LibraryViewModel(IManifestRepository repository, Bac
 
     [ObservableProperty]
     private string _emptyText = string.Empty;
+
+    /// <summary>The devices to filter by. The first entry means all.</summary>
+    [ObservableProperty]
+    private IReadOnlyList<KnownDevice> _devices = [AllDevices];
 
     [ObservableProperty]
     private int _deviceIndex;
@@ -158,22 +165,30 @@ public sealed partial class LibraryViewModel(IManifestRepository repository, Bac
     [ObservableProperty]
     private string _search = string.Empty;
 
-    /// <summary>Gets the devices to filter by. The first entry means all.</summary>
-    public ObservableCollection<KnownDevice> Devices { get; } = [new(string.Empty, "All devices")];
-
     /// <summary>Gets the verifier.</summary>
     public BackupVerifier Verifier { get; } = verifier;
 
-    /// <summary>Loads the filters and the first results.</summary>
+    /// <summary>
+    /// Loads the filters and the first results. When the page is shown again, results that are still right stay, with the scroll position.
+    /// </summary>
     public async Task LoadAsync()
     {
-        foreach (var device in await repository.GetKnownDevicesAsync())
+        KnownDevice[] devices = [AllDevices, .. await repository.GetKnownDevicesAsync()];
+        if (!devices.SequenceEqual(Devices))
         {
-            Devices.Add(device);
+            // A new list clears the selection of its box.
+            string selected = DeviceIndex > 0 && DeviceIndex < Devices.Count ? Devices[DeviceIndex].Udid : string.Empty;
+            _isLoaded = false;
+            Devices = devices;
+            DeviceIndex = Math.Max(0, Array.FindIndex(devices, device => device.Udid == selected));
         }
 
+        bool isCurrent = _isLoaded && _shown == await repository.GetLibrarySummaryAsync(CreateQuery());
         _isLoaded = true;
-        await ReloadAsync();
+        if (!isCurrent)
+        {
+            await ReloadAsync();
+        }
     }
 
     /// <summary>Applies the filters.</summary>
@@ -185,25 +200,7 @@ public sealed partial class LibraryViewModel(IManifestRepository repository, Bac
         }
 
         int version = ++_version;
-        var today = DateTime.Today;
-        var (from, before) = PeriodIndex switch
-        {
-            1 => (today.AddDays(-29), (DateTime?)null),
-            2 => (new DateTime(today.Year, 1, 1), null),
-            3 => (new DateTime(today.Year - 1, 1, 1), new DateTime(today.Year, 1, 1)),
-            4 => ((DateTime?)null, new DateTime(today.Year - 1, 1, 1)),
-            _ => ((DateTime?)null, (DateTime?)null)
-        };
-        var query = new LibraryQuery
-        {
-            DeviceUdid = DeviceIndex > 0 && DeviceIndex < Devices.Count ? Devices[DeviceIndex].Udid : null,
-            MediaTypes = TypeFilters[Math.Max(0, TypeIndex)],
-            From = from,
-            Before = before,
-            Search = Search,
-            OldestFirst = OrderIndex == 1
-        };
-
+        var query = CreateQuery();
         var summary = await repository.GetLibrarySummaryAsync(query);
         var items = new LibraryItems(repository, query, summary.Files);
         await items.LoadMoreItemsAsync(1);
@@ -214,10 +211,33 @@ public sealed partial class LibraryViewModel(IManifestRepository repository, Bac
         }
 
         Items = items;
+        _shown = summary;
         Summary = $"{Format.Files(summary.Files)}, {Format.Size(summary.Bytes)}";
         IsEmpty = summary.Files == 0;
         bool isFiltered = DeviceIndex > 0 || TypeIndex > 0 || PeriodIndex > 0 || !string.IsNullOrWhiteSpace(Search);
         EmptyText = isFiltered ? "No files match these filters." : "Your backed up photos and videos appear here after the first backup.";
+    }
+
+    private LibraryQuery CreateQuery()
+    {
+        var today = DateTime.Today;
+        var (from, before) = PeriodIndex switch
+        {
+            1 => (today.AddDays(-29), (DateTime?)null),
+            2 => (new DateTime(today.Year, 1, 1), null),
+            3 => (new DateTime(today.Year - 1, 1, 1), new DateTime(today.Year, 1, 1)),
+            4 => ((DateTime?)null, new DateTime(today.Year - 1, 1, 1)),
+            _ => ((DateTime?)null, (DateTime?)null)
+        };
+        return new LibraryQuery
+        {
+            DeviceUdid = DeviceIndex > 0 && DeviceIndex < Devices.Count ? Devices[DeviceIndex].Udid : null,
+            MediaTypes = TypeFilters[Math.Max(0, TypeIndex)],
+            From = from,
+            Before = before,
+            Search = Search,
+            OldestFirst = OrderIndex == 1
+        };
     }
 
     partial void OnDeviceIndexChanged(int value) => _ = ReloadAsync();
