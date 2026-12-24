@@ -391,6 +391,11 @@ public sealed partial class MainViewModel : ObservableObject
         else
         {
             string text = $"{Format.Files(session.NewFiles)} copied ({Format.Size(session.TotalBytes)}). {session.SkippedFiles:N0} already on your PC.";
+            if (session.ReplacedFiles > 0)
+            {
+                text += $" {Format.Count(session.ReplacedFiles, "older version is", "older versions are")} in the Recycle Bin.";
+            }
+
             ShowMessage("Backup complete", text, InfoBarSeverity.Success, session.Id);
             _notifier.Completed("Backup complete", text);
         }

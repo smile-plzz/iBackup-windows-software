@@ -26,7 +26,9 @@ public sealed record SessionItem(BackupSession Session)
     {
         get
         {
-            string text = $"{Session.NewFiles:N0} copied ({Format.Size(Session.TotalBytes)}), {Session.SkippedFiles:N0} already saved";
+            string replaced = Session.ReplacedFiles > 0 ? $", {Session.ReplacedFiles:N0} replaced" : string.Empty;
+            string identical = Session.IdenticalFiles > 0 ? $" ({Session.IdenticalFiles:N0} identical)" : string.Empty;
+            string text = $"{Session.NewFiles:N0} copied ({Format.Size(Session.TotalBytes)}{replaced}), {Session.SkippedFiles:N0} already saved{identical}";
             return Session.FailedFiles > 0 ? $"{text}, {Session.FailedFiles:N0} failed" : text;
         }
     }
