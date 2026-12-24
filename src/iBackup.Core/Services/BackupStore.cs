@@ -1,5 +1,6 @@
 namespace iBackup.Core.Services;
 
+using System.Globalization;
 using iBackup.Core.Interfaces;
 using iBackup.Core.Models;
 using Microsoft.Extensions.Logging;
@@ -131,7 +132,7 @@ public sealed class BackupStore(IManifestRepository repository, IRecycleBin recy
             }
         }
 
-        candidates.AddRange(NumberedNames(destination).TakeWhile(File.Exists));
+        candidates.AddRange(FindNumberedFiles(destination));
         foreach (string path in candidates.Distinct(StringComparer.OrdinalIgnoreCase))
         {
             try
@@ -175,8 +176,7 @@ public sealed class BackupStore(IManifestRepository repository, IRecycleBin recy
             return null;
         }
 
-        // When iOS converts a file, it usually gets larger. A file smaller than listed may be cut off, so it never replaces a good one.
-        string? reason = record.FileSize < record.SourceSize ? "the new version is smaller than the device reported"
+        string? reason = GetReasonToKeep(old, record) is { } different ? different
             : (await repository.FindByPathAsync(old.DestPath)).Exists(other => !IsSamePhoto(other, record)) ? "another record uses it"
             : !await IsUnchangedAsync(old, ct) ? "it was changed on this PC"
             : null;
@@ -190,14 +190,51 @@ public sealed class BackupStore(IManifestRepository repository, IRecycleBin recy
     }
 
     /// <summary>
+    /// Compares two versions of one photo, and returns why the new one must not replace the old one.
+    /// </summary>
+    private static string? GetReasonToKeep(BackupFileRecord old, BackupFileRecord added)
+    {
+        // Only a file that is certainly whole may replace another one. When iOS converts a file, it usually gets larger.
+        if (added.SourceSize <= 0)
+        {
+            return "the device reported no size for the new version";
+        }
+
+        if (added.FileSize < added.SourceSize)
+        {
+            return "the new version is smaller than the device reported";
+        }
+
+        if (added.FileSize > added.SourceSize && !added.IsChecked)
+        {
+            return "the new version could not be checked";
+        }
+
+        if (added.ModificationDate < old.ModificationDate)
+        {
+            return "the new version has an older date";
+        }
+
+        // iOS writes edits again, but never makes an original smaller. That is more likely the optimized version of an
+        // iCloud photo. Dates that are missing compare as not newer.
+        bool isSmaller = added.FileSize < old.FileSize || added.SourceSize < old.SourceSize;
+        bool isEdit = added.MediaType == MediaType.EditFile || EditFiles.IsEditedPhoto(added.FileName);
+        return isSmaller && !isEdit && !(added.ModificationDate > old.ModificationDate)
+            ? "the new version is smaller, but not newer"
+            : null;
+    }
+
+    /// <summary>
     /// Recycles the old version and gives its name to the new one, which is already complete and on record.
     /// </summary>
     /// <returns>False when the old version is still there, so both are kept.</returns>
     private async Task<bool> ReplaceAsync(string old, string destination, BackupFileRecord record)
     {
+        bool isRecycled = false;
         try
         {
-            if (!recycleBin.TryRecycle(old))
+            isRecycled = recycleBin.TryRecycle(old);
+            if (!isRecycled)
             {
                 logger.LogWarning("Kept the older version {Path}, because it could not be moved to the Recycle Bin.", old);
             }
@@ -207,7 +244,8 @@ public sealed class BackupStore(IManifestRepository repository, IRecycleBin recy
             logger.LogWarning(ex, "Kept the older version {Path}.", old);
         }
 
-        if (File.Exists(old))
+        // A file also seems gone when its drive was unplugged. Its folder is then gone too.
+        if (File.Exists(old) || (!isRecycled && !Directory.Exists(Path.GetDirectoryName(old))))
         {
             return false;
         }
@@ -236,8 +274,10 @@ public sealed class BackupStore(IManifestRepository repository, IRecycleBin recy
     {
         try
         {
-            return new FileInfo(old.DestPath).Length == old.FileSize
-                && (old.Sha256Hash == null || await BackupEngine.ComputeFileHashAsync(old.DestPath, ct) == old.Sha256Hash);
+            // An empty file holds nothing that someone could miss.
+            long length = new FileInfo(old.DestPath).Length;
+            return length == 0 || (length == old.FileSize
+                && (old.Sha256Hash == null || await BackupEngine.ComputeFileHashAsync(old.DestPath, ct) == old.Sha256Hash));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -265,7 +305,8 @@ public sealed class BackupStore(IManifestRepository repository, IRecycleBin recy
         MediaType = record.MediaType,
         BackupDate = record.BackupDate,
         Status = record.Status,
-        SessionId = record.SessionId
+        SessionId = record.SessionId,
+        IsChecked = record.IsChecked
     };
 
     /// <summary>
@@ -302,6 +343,20 @@ public sealed class BackupStore(IManifestRepository repository, IRecycleBin recy
         }
     }
 
+    /// <summary>
+    /// Finds the files that have the wanted name or a numbered one. Numbers can be missing, because files can be deleted.
+    /// </summary>
+    internal static List<string> FindNumberedFiles(string destination)
+    {
+        string? folder = Path.GetDirectoryName(destination);
+        return Directory.Exists(folder)
+            ? Directory.EnumerateFiles(folder, $"{Path.GetFileNameWithoutExtension(destination)}*{Path.GetExtension(destination)}")
+                .Where(path => IsNumberedNameOf(path, destination))
+                .OrderBy(path => path.Length).ThenBy(path => path, StringComparer.OrdinalIgnoreCase)
+                .ToList()
+            : [];
+    }
+
     private static bool IsNumberedNameOf(string path, string destination)
     {
         string stem = Path.ChangeExtension(destination, null);
@@ -309,6 +364,6 @@ public sealed class BackupStore(IManifestRepository repository, IRecycleBin recy
         return Path.GetExtension(path).Equals(Path.GetExtension(destination), StringComparison.OrdinalIgnoreCase)
             && pathStem.StartsWith(stem, StringComparison.OrdinalIgnoreCase)
             && (pathStem.Length == stem.Length
-                || (pathStem[stem.Length] == '-' && int.TryParse(pathStem.AsSpan(stem.Length + 1), out _)));
+                || (pathStem[stem.Length] == '-' && int.TryParse(pathStem.AsSpan(stem.Length + 1), NumberStyles.None, CultureInfo.InvariantCulture, out _)));
     }
 }

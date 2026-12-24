@@ -93,7 +93,7 @@ public sealed class LocalWirelessServerTests : IAsyncLifetime
             guard.Try("host" + i, "0000");
         }
 
-        guard.Try("new", "1234").Should().Be(PairingGuard.Result.Locked);
+        guard.Try("new", "1234").Should().Be(PairingGuard.Result.Stopped);
     }
 
     [Fact]
@@ -129,6 +129,94 @@ public sealed class LocalWirelessServerTests : IAsyncLifetime
         string signature = await LocalWirelessServer.ComputeSignatureAsync(SavedFiles()[0]);
         (await CheckAsync("IMG_0001.jpg", content.Length, signature)).Should().BeTrue();
         (await CheckAsync("IMG_0001.jpg", content.Length, "00000000")).Should().BeFalse("same name and size is not enough");
+    }
+
+    [Fact]
+    public async Task DamagedCopy_IsNotReportedAsSaved()
+    {
+        byte[] content = new byte[200_000];
+        Random.Shared.NextBytes(content);
+        using var first = await UploadAsync("IMG_0001.jpg", content);
+        string path = SavedFiles()[0];
+        string signature = await LocalWirelessServer.ComputeSignatureAsync(path);
+        (await CheckAsync("IMG_0001.jpg", content.Length, signature)).Should().BeTrue();
+
+        // The phone compares only the start and the end, so it cannot notice this.
+        byte[] damaged = [.. content];
+        damaged[100_000] ^= 0xFF;
+        await File.WriteAllBytesAsync(path, damaged);
+
+        (await LocalWirelessServer.ComputeSignatureAsync(path)).Should().Be(signature);
+        (await CheckAsync("IMG_0001.jpg", content.Length, signature)).Should().BeFalse();
+        using var second = await UploadAsync("IMG_0001.jpg", content);
+        (await CheckAsync("IMG_0001.jpg", content.Length, signature)).Should().BeTrue("the new copy is good");
+    }
+
+    [Fact]
+    public async Task ComparingALargeFile_GoesOnWhenThePhoneStopsWaiting_AndHappensOnce()
+    {
+        using var upload = await UploadAsync("IMG_0001.mov", [1, 2, 3]);
+        string path = SavedFiles()[0];
+        string signature = await LocalWirelessServer.ComputeSignatureAsync(path);
+        string hash = await BackupEngine.ComputeFileHashAsync(path);
+        var finish = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int started = 0;
+        var token = CancellationToken.None;
+        _server.ComputeHash = (_, ct) =>
+        {
+            Interlocked.Increment(ref started);
+            token = ct;
+            return finish.Task;
+        };
+
+        using (var impatient = new CancellationTokenSource(TimeSpan.FromMilliseconds(500)))
+        {
+            var request = new HttpRequestMessage(HttpMethod.Get, $"/api/check?client={Client}&name=IMG_0001.mov&size=3&sig={signature}");
+            request.Headers.Add("X-iBackup-Key", Key);
+            await FluentActions.Awaiting(() => _http.SendAsync(request, impatient.Token)).Should().ThrowAsync<OperationCanceledException>();
+        }
+
+        var second = CheckAsync("IMG_0001.mov", 3, signature);
+        var third = CheckAsync("IMG_0001.mov", 3, signature);
+        await Task.Delay(300);
+        token.IsCancellationRequested.Should().BeFalse();
+        finish.SetResult(hash);
+
+        (await second).Should().BeTrue();
+        (await third).Should().BeTrue();
+        started.Should().Be(1);
+        await _server.StopAsync();
+        token.IsCancellationRequested.Should().BeTrue("reading must not go on after Wi-Fi backup is turned off");
+    }
+
+    [Theory]
+    [InlineData("/api/pair", false)]
+    [InlineData("/api/pair", true)]
+    [InlineData("/api/finish?client=" + Client, false)]
+    public async Task LargeRequest_IsRefused_ExceptForUploads(string path, bool hidesItsLength)
+    {
+        _http.DefaultRequestHeaders.TransferEncodingChunked = hidesItsLength;
+        var content = new StringContent("{\"pin\":\"" + new string('1', 5000) + "\"}", System.Text.Encoding.UTF8, "application/json");
+
+        using var response = await SendAsync(HttpMethod.Post, path, content);
+
+        response.StatusCode.Should().Be(HttpStatusCode.RequestEntityTooLarge);
+        using var normal = await _http.PostAsJsonAsync("/api/pair", new { pin = "246810" });
+        normal.StatusCode.Should().Be(HttpStatusCode.OK, "a refused request is not a wrong PIN");
+    }
+
+    [Fact]
+    public void Guard_StopsForGood_AndSaysSo()
+    {
+        var now = new DateTime(2026, 1, 1);
+        var guard = new PairingGuard("1234", () => now);
+        for (int i = 0; i < PairingGuard.AttemptsInTotal; i++)
+        {
+            guard.Try("host" + (i / 4), "0000").Should().Be(PairingGuard.Result.WrongPin);
+        }
+
+        now += TimeSpan.FromDays(1);
+        guard.Try("new", "1234").Should().Be(PairingGuard.Result.Stopped, "a short PIN must not be guessed over days, and waiting does not help");
     }
 
     [Fact]

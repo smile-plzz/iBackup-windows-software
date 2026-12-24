@@ -59,6 +59,12 @@ public class BackupSession
     public int IdenticalFiles { get; set; }
 
     /// <summary>
+    /// Gets or sets how many of the skipped files are on record, but have no PC copy that can be reached now. The drive may be
+    /// unplugged, or the copy was deleted. They are also counted in <see cref="SkippedFiles"/>.
+    /// </summary>
+    public int UnreachableFiles { get; set; }
+
+    /// <summary>
     /// Gets or sets the number of files that failed during transfer.
     /// </summary>
     public int FailedFiles { get; set; }

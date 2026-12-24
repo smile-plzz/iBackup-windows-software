@@ -15,11 +15,11 @@ public sealed class ManifestRepository : IManifestRepository
     private const string Iso8601Format = "o";
     private const string FileColumns =
         "id, device_udid, source_path, dest_path, file_name, file_size, creation_date, modification_date, " +
-        "sha256_hash, media_type, backup_date, status, source_size, session_id";
+        "sha256_hash, media_type, backup_date, status, source_size, session_id, is_checked";
 
     private const string SessionColumns =
         "id, device_udid, device_name, started_at, completed_at, total_files, new_files, skipped_files, " +
-        "failed_files, total_bytes, status, error_message, replaced_files, identical_files";
+        "failed_files, total_bytes, status, error_message, replaced_files, identical_files, unreachable_files";
 
     /// <summary>Matches every version of one photo: a device keeps the path, name, and capture date when it is edited.</summary>
     private const string SameSource =
@@ -43,27 +43,20 @@ public sealed class ManifestRepository : IManifestRepository
     }
 
     /// <inheritdoc/>
-    public async Task<bool> IsFileBackedUpAsync(string deviceUdid, ScannedFile file)
-    {
-        var matches = await FindCopiesAsync(deviceUdid, file);
-
-        // Someone who deletes a copy on the PC does not want it back on every backup, so this device's own record is
-        // enough. A record from another device id counts only while its file is really there.
-        return matches.Exists(match => match.DeviceUdid == deviceUdid) || matches.Exists(match => File.Exists(match.DestPath));
-    }
-
-    /// <inheritdoc/>
-    public Task<List<BackupFileRecord>> FindCopiesAsync(string deviceUdid, ScannedFile file)
+    public async Task<List<BackupFileRecord>> FindCopiesAsync(string deviceUdid, ScannedFile file)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(deviceUdid);
         ArgumentNullException.ThrowIfNull(file);
 
-        // Without a date from the device, the path is the only stable identity left, and only for that device.
+        // Without a date from the device, the path is the only stable identity left, and only for that device. The size must
+        // still match when it is known, because iOS gives the same path to different photos over time. Without a size too, only
+        // a record that has no date either can be the same file. Dates are ISO 8601 text, so this is ScannedFile.IsKnownDate.
+        const string SameSize = "(file_size = @file_size OR source_size = @file_size)";
         string identity = file.HasKnownDate
-            ? "creation_date = @creation_date AND (file_size = @file_size OR source_size = @file_size)"
-            : "device_udid = @device_udid AND source_path = @source_path";
+            ? $"creation_date = @creation_date AND {SameSize}"
+            : $"device_udid = @device_udid AND source_path = @source_path AND {(file.FileSize > 0 ? SameSize : "creation_date < '1981'")}";
 
-        return QueryAsync(
+        var copies = await QueryAsync(
             $"SELECT {FileColumns} FROM backed_up_files WHERE file_name = @file_name AND LOWER(status) = 'complete' AND {identity};",
             ParseFile,
             ("@device_udid", deviceUdid),
@@ -71,6 +64,11 @@ public sealed class ManifestRepository : IManifestRepository
             ("@file_size", file.FileSize),
             ("@creation_date", Format(file.CreationDate)),
             ("@source_path", file.SourcePath));
+
+        // New edits can have the same size as the old ones, so the date of the change counts too.
+        copies.RemoveAll(copy => file.MediaType == MediaType.EditFile
+            && file.ModificationDate is { } listed && copy.ModificationDate is { } saved && listed != saved);
+        return copies;
     }
 
     /// <inheritdoc/>
@@ -79,7 +77,9 @@ public sealed class ManifestRepository : IManifestRepository
         ArgumentNullException.ThrowIfNull(record);
         await using var connection = ManifestDatabase.GetConnection();
         await connection.OpenAsync();
-        await SaveRecordAsync(connection, null, record);
+        await using var transaction = (SqliteTransaction)await connection.BeginTransactionAsync();
+        await SaveRecordAsync(connection, transaction, record);
+        await transaction.CommitAsync();
     }
 
     /// <inheritdoc/>
@@ -101,6 +101,9 @@ public sealed class ManifestRepository : IManifestRepository
         await SaveRecordAsync(connection, transaction, record);
         await transaction.CommitAsync();
     }
+
+    /// <inheritdoc/>
+    public Task MarkCheckedAsync(int recordId) => ExecuteAsync("UPDATE backed_up_files SET is_checked = 1 WHERE id = @id;", ("@id", recordId));
 
     /// <inheritdoc/>
     public Task MarkMissingAsync(string destPath) => ExecuteAsync(
@@ -139,9 +142,9 @@ public sealed class ManifestRepository : IManifestRepository
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(deviceUdid);
         int rows = await ExecuteAsync(
-            "DELETE FROM backed_up_files WHERE device_udid = @device_udid AND LOWER(status) != 'complete';",
+            "DELETE FROM backed_up_files WHERE device_udid = @device_udid AND LOWER(status) NOT IN ('complete', 'missing');",
             ("@device_udid", deviceUdid));
-        _logger.LogInformation("Cleaned up {Count} non-complete records for device {DeviceUdid}.", rows, deviceUdid);
+        _logger.LogInformation("Cleaned up {Count} unfinished records for device {DeviceUdid}.", rows, deviceUdid);
     }
 
     /// <inheritdoc/>
@@ -251,7 +254,7 @@ public sealed class ManifestRepository : IManifestRepository
         """
         SELECT f.device_udid,
                COALESCE((SELECT s.device_name FROM backup_sessions s WHERE s.device_udid = f.device_udid ORDER BY s.id DESC LIMIT 1), '')
-        FROM (SELECT DISTINCT device_udid FROM backed_up_files) f;
+        FROM (SELECT DISTINCT device_udid FROM backed_up_files WHERE LOWER(status) = 'complete') f;
         """,
         reader =>
         {
@@ -296,7 +299,8 @@ public sealed class ManifestRepository : IManifestRepository
             UPDATE backup_sessions SET
                 status = @status, completed_at = @completed_at, total_files = @total_files, new_files = @new_files,
                 skipped_files = @skipped_files, failed_files = @failed_files, total_bytes = @total_bytes,
-                error_message = @error_message, replaced_files = @replaced_files, identical_files = @identical_files
+                error_message = @error_message, replaced_files = @replaced_files, identical_files = @identical_files,
+                unreachable_files = @unreachable_files
             WHERE id = @id;
             """,
             ("@id", session.Id),
@@ -309,7 +313,8 @@ public sealed class ManifestRepository : IManifestRepository
             ("@total_bytes", session.TotalBytes),
             ("@error_message", session.ErrorMessage),
             ("@replaced_files", session.ReplacedFiles),
-            ("@identical_files", session.IdenticalFiles));
+            ("@identical_files", session.IdenticalFiles),
+            ("@unreachable_files", session.UnreachableFiles));
     }
 
     /// <inheritdoc/>
@@ -411,17 +416,17 @@ public sealed class ManifestRepository : IManifestRepository
             ("@key", key),
             ("@value", value));
 
-    private static async Task SaveRecordAsync(SqliteConnection connection, SqliteTransaction? transaction, BackupFileRecord record)
+    private static async Task SaveRecordAsync(SqliteConnection connection, SqliteTransaction transaction, BackupFileRecord record)
     {
         await using var command = CreateCommand(
             connection,
             """
             INSERT INTO backed_up_files (
                 device_udid, source_path, dest_path, file_name, file_size, creation_date, modification_date,
-                sha256_hash, media_type, backup_date, status, source_size, session_id
+                sha256_hash, media_type, backup_date, status, source_size, session_id, is_checked
             ) VALUES (
                 @device_udid, @source_path, @dest_path, @file_name, @file_size, @creation_date, @modification_date,
-                @sha256_hash, @media_type, @backup_date, @status, @source_size, @session_id
+                @sha256_hash, @media_type, @backup_date, @status, @source_size, @session_id, @is_checked
             )
             ON CONFLICT(device_udid, source_path, creation_date, source_size) DO UPDATE SET
                 dest_path = excluded.dest_path,
@@ -432,7 +437,8 @@ public sealed class ManifestRepository : IManifestRepository
                 media_type = excluded.media_type,
                 backup_date = excluded.backup_date,
                 status = excluded.status,
-                session_id = excluded.session_id
+                session_id = excluded.session_id,
+                is_checked = excluded.is_checked
             RETURNING id;
             """,
             [
@@ -445,10 +451,29 @@ public sealed class ManifestRepository : IManifestRepository
                 ("@backup_date", Format(record.BackupDate)),
                 ("@status", record.Status.ToString()),
                 ("@source_size", record.SourceSize),
-                ("@session_id", record.SessionId)
+                ("@session_id", record.SessionId),
+                ("@is_checked", record.IsChecked)
             ]);
         command.Transaction = transaction;
         record.Id = Convert.ToInt32(await command.ExecuteScalarAsync(), CultureInfo.InvariantCulture);
+        if (!ScannedFile.IsKnownDate(record.CreationDate))
+        {
+            return;
+        }
+
+        // The photo is saved again. A record of its missing copy would come back as a second photo after a search for moved files.
+        await using var forget = CreateCommand(
+            connection,
+            """
+            DELETE FROM backed_up_files
+            WHERE LOWER(status) = 'missing' AND file_name = @file_name AND creation_date = @creation_date
+              AND ((device_udid = @device_udid AND source_path = @source_path)
+                OR file_size = @file_size
+                OR (source_size > 0 AND source_size = @source_size));
+            """,
+            [.. SourceParameters(record), ("@file_size", record.FileSize), ("@source_size", record.SourceSize)]);
+        forget.Transaction = transaction;
+        await forget.ExecuteNonQueryAsync();
     }
 
     private static (string Name, object? Value)[] SourceParameters(BackupFileRecord record) =>
@@ -570,7 +595,8 @@ public sealed class ManifestRepository : IManifestRepository
         BackupDate = ParseDate(reader.GetString(10)),
         Status = ParseEnum(reader.GetString(11), BackupStatus.Complete),
         SourceSize = reader.GetInt64(12),
-        SessionId = reader.IsDBNull(13) ? null : reader.GetInt32(13)
+        SessionId = reader.IsDBNull(13) ? null : reader.GetInt32(13),
+        IsChecked = reader.GetBoolean(14)
     };
 
     private static BackupSession ParseSession(SqliteDataReader reader) => new()
@@ -588,7 +614,8 @@ public sealed class ManifestRepository : IManifestRepository
         Status = ParseEnum(reader.GetString(10), BackupStatus.InProgress),
         ErrorMessage = reader.IsDBNull(11) ? null : reader.GetString(11),
         ReplacedFiles = reader.GetInt32(12),
-        IdenticalFiles = reader.GetInt32(13)
+        IdenticalFiles = reader.GetInt32(13),
+        UnreachableFiles = reader.GetInt32(14)
     };
 
     private static string Format(DateTime value) => value.ToString(Iso8601Format, CultureInfo.InvariantCulture);

@@ -195,9 +195,9 @@ public sealed partial class PreviewViewModel : ObservableObject
         CanCopy = _selection.Count > 0;
         int saved = _items.Count(item => item.AlreadyBackedUp);
         Summary = _selection.Count > 0 ? $"{Format.Files(_selection.Count)}, {Format.Size(size)}"
-            : saved > 0 && saved == _items.Count ? "Everything is already backed up"
+            : saved > 0 && saved == _items.Count ? "Nothing new to copy"
             : "Nothing selected";
         string space = BackupEngine.GetFreeSpace(_settings.DestinationPath) is { } free ? $" {Format.Size(free)} free on the backup drive." : string.Empty;
-        Note = (saved > 0 ? $"{Format.Files(saved)} already backed up and not listed.{space}" : space).Trim();
+        Note = (saved > 0 ? $"{Format.Files(saved)} backed up before and not listed.{space}" : space).Trim();
     }
 }

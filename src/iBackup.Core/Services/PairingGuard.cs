@@ -24,7 +24,12 @@ internal sealed class PairingGuard(string pin, Func<DateTime>? clock = null)
     {
         Accepted,
         WrongPin,
-        Locked
+
+        /// <summary>This address can try again after <see cref="LockTime"/>.</summary>
+        Locked,
+
+        /// <summary>No PIN is accepted until Wi-Fi backup starts again. With only a pause, a four-digit PIN could be guessed in days.</summary>
+        Stopped
     }
 
     /// <summary>
@@ -47,7 +52,12 @@ internal sealed class PairingGuard(string pin, Func<DateTime>? clock = null)
         {
             var now = _clock();
             var state = _addresses.GetValueOrDefault(address);
-            if (_totalFailures >= AttemptsInTotal || state.LockedUntil > now)
+            if (_totalFailures >= AttemptsInTotal)
+            {
+                return Result.Stopped;
+            }
+
+            if (state.LockedUntil > now)
             {
                 return Result.Locked;
             }

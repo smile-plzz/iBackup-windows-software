@@ -44,6 +44,15 @@ public sealed partial class MainPage : Page
     /// <summary>Moves focus from the button that disappears to the one that takes its place.</summary>
     private void Start_Click(object sender, RoutedEventArgs e) => DispatcherQueue.TryEnqueue(() => PauseButton.Focus(FocusState.Programmatic));
 
+    /// <summary>Gives the focus back when the backup ends. Otherwise it lands on Change folder.</summary>
+    private void Pause_LostFocus(object sender, RoutedEventArgs e)
+    {
+        if (!ViewModel.IsBusy)
+        {
+            DispatcherQueue.TryEnqueue(() => StartButton.Focus(FocusState.Programmatic));
+        }
+    }
+
     private void Preview_Click(object sender, RoutedEventArgs e) => App.MainWindow?.Open(typeof(PreviewPage));
 
     private void Wireless_Click(object sender, RoutedEventArgs e) => App.MainWindow?.OpenTransferAsync(isSending: false);

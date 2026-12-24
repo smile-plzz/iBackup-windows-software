@@ -12,6 +12,7 @@ using iBackup.Core.Models;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Http.Features;
 using Microsoft.Extensions.Logging;
 using QRCoder;
 using ListenOptions = Microsoft.AspNetCore.Server.Kestrel.Core.ListenOptions;
@@ -23,7 +24,11 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
 {
     private const string KeyHeader = "X-iBackup-Key";
     private const string ReceivePath = "/get";
+    private const string UploadPath = "/api/upload";
     private const int SignatureBlock = 64 * 1024;
+
+    /// <summary>Only uploads send more than a PIN.</summary>
+    private const int MaxRequestBytes = 1024;
     private const long ReservedBytes = 200L * 1024 * 1024;
     private static readonly TimeSpan IdleLimit = TimeSpan.FromSeconds(60);
 
@@ -43,7 +48,13 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
     private readonly SemaphoreSlim _transferGate = new(1, 1);
     private readonly ConcurrentDictionary<string, Transfer> _transfers = new();
 
+    /// <summary>Fingerprints of files that were compared before, or are being read. Reading a long video for every question would take too long.</summary>
+    private readonly Dictionary<string, (long Size, DateTime Written, Task<string> Hash)> _hashes = new(StringComparer.OrdinalIgnoreCase);
+
     private volatile Running? _running;
+
+    /// <summary>Gets or sets how a file is read for its fingerprint, so a test can make it slow.</summary>
+    internal Func<string, CancellationToken, Task<string>> ComputeHash { get; set; } = BackupEngine.ComputeFileHashAsync;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="LocalWirelessServer"/> class.
@@ -128,7 +139,7 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
             {
                 await app.DisposeAsync();
                 _logger.LogError(ex, "Wi-Fi backup could not start on port {Port}.", options.Port);
-                throw new IOException($"Port {options.Port} is not available. Choose another port in Settings, under Wi-Fi backup.", ex);
+                throw new IOException($"Port {options.Port} is not available. Choose another port in Settings, under Wi-Fi transfer.", ex);
             }
 
             int port = ReadPort(app);
@@ -301,7 +312,7 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
             kestrel.AddServerHeader = false;
-            kestrel.Limits.MaxRequestBodySize = null;
+            kestrel.Limits.MaxRequestBodySize = MaxRequestBytes;
             void Configure(ListenOptions listen)
             {
                 if (certificate != null)
@@ -338,9 +349,19 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
                 return;
             }
 
+            if (path != UploadPath && context.Request.ContentLength > MaxRequestBytes)
+            {
+                await FailAsync(context, StatusCodes.Status413PayloadTooLarge, "The request is too large.");
+                return;
+            }
+
             try
             {
                 await next(context);
+            }
+            catch (BadHttpRequestException ex) when (!context.Response.HasStarted && !context.RequestAborted.IsCancellationRequested)
+            {
+                await FailAsync(context, ex.StatusCode, "The request is not valid.");
             }
             catch (Exception ex) when (!context.Response.HasStarted && !context.RequestAborted.IsCancellationRequested)
             {
@@ -366,7 +387,7 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
             return context.Response.WriteAsJsonAsync(new { ready = true });
         });
         app.MapGet("/api/check", CheckAsync);
-        app.MapPost("/api/upload", (HttpContext context) => UploadAsync(context, options));
+        app.MapPost(UploadPath, (HttpContext context) => UploadAsync(context, options));
         app.MapPost("/api/finish", async (HttpContext context) =>
         {
             if (ReadClient(context) is { } client)
@@ -390,6 +411,10 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
             case PairingGuard.Result.Locked:
                 await FailAsync(context, StatusCodes.Status429TooManyRequests, "Too many wrong PINs. Wait five minutes, or scan the QR code.");
                 break;
+            case PairingGuard.Result.Stopped:
+                await FailAsync(
+                    context, StatusCodes.Status429TooManyRequests, "Too many wrong PINs. Scan the QR code, or turn Wi-Fi transfer on the PC off and on again.");
+                break;
             default:
                 await FailAsync(context, StatusCodes.Status403Forbidden, "That PIN is not right.");
                 break;
@@ -405,9 +430,7 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
         {
             foreach (var match in await _repository.FindByNameAndSizeAsync(name, size))
             {
-                if (File.Exists(match.DestPath)
-                    && new FileInfo(match.DestPath).Length == size
-                    && await ComputeSignatureAsync(match.DestPath) == signature)
+                if (await IsIntactAsync(match, signature, context.RequestAborted))
                 {
                     exists = true;
                     break;
@@ -425,8 +448,57 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
         await context.Response.WriteAsJsonAsync(new { exists });
     }
 
+    /// <summary>
+    /// Compares a saved file with what the phone sent about it, and with its own record. The phone looks only at the start and
+    /// the end, so damage in between shows only in the recorded fingerprint. Without one, the phone sends the file again,
+    /// and the usual comparison keeps it once.
+    /// </summary>
+    private async Task<bool> IsIntactAsync(BackupFileRecord saved, string signature, CancellationToken ct)
+    {
+        try
+        {
+            var file = new FileInfo(saved.DestPath);
+            if (saved.Sha256Hash == null || !file.Exists || file.Length != saved.FileSize || await ComputeSignatureAsync(saved.DestPath) != signature)
+            {
+                return false;
+            }
+
+            return await GetHashAsync(file).WaitAsync(ct) == saved.Sha256Hash;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "Could not compare {Path} with the phone.", saved.DestPath);
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Reads a file once for all requests. It goes on when a phone stops waiting, so the next question finds the answer.
+    /// </summary>
+    private Task<string> GetHashAsync(FileInfo file)
+    {
+        lock (_hashes)
+        {
+            if (!_hashes.TryGetValue(file.FullName, out var known)
+                || known.Size != file.Length || known.Written != file.LastWriteTimeUtc || known.Hash.IsFaulted || known.Hash.IsCanceled)
+            {
+                var stopping = _running?.Stopping.Token ?? new CancellationToken(canceled: true);
+                known = (file.Length, file.LastWriteTimeUtc, Task.Run(() => ComputeHash(file.FullName, stopping), stopping));
+                _hashes[file.FullName] = known;
+            }
+
+            return known.Hash;
+        }
+    }
+
     private async Task UploadAsync(HttpContext context, WirelessOptions options)
     {
+        // The size is checked while the file arrives.
+        if (context.Features.Get<IHttpMaxRequestBodySizeFeature>() is { IsReadOnly: false } limit)
+        {
+            limit.MaxRequestBodySize = null;
+        }
+
         string name = CleanFileName(context.Request.Query["name"]);
         if (ReadClient(context) is not { } client
             || !long.TryParse(context.Request.Query["size"], CultureInfo.InvariantCulture, out long size)
@@ -549,6 +621,9 @@ public sealed partial class LocalWirelessServer : ILocalWirelessServer
         {
             throw new IOException("The file arrived incomplete.");
         }
+
+        // The record, and the answer that the file is saved, must not come before the data is really on the drive.
+        output.Flush(flushToDisk: true);
 
         return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
     }

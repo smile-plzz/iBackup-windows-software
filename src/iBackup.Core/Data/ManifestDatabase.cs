@@ -8,8 +8,8 @@ using Microsoft.Data.Sqlite;
 /// </summary>
 public static class ManifestDatabase
 {
-    /// <summary>The schema version written by this release.</summary>
-    public const int SchemaVersion = 5;
+    /// <summary>The schema version written by this release. Version 5 was used only by test builds, some of them without all columns.</summary>
+    public const int SchemaVersion = 6;
 
     private const string DatabaseFileName = "manifest.db";
 
@@ -31,6 +31,7 @@ public static class ManifestDatabase
             status TEXT NOT NULL DEFAULT 'complete',
             source_size INTEGER NOT NULL DEFAULT 0,
             session_id INTEGER,
+            is_checked INTEGER NOT NULL DEFAULT 0,
             UNIQUE(device_udid, source_path, creation_date, source_size)
         );
         """;
@@ -150,9 +151,11 @@ public static class ManifestDatabase
             Execute(connection, transaction, CreateFilesTableSql);
         }
 
+        AddColumn(connection, transaction, "backed_up_files", "is_checked", "INTEGER NOT NULL DEFAULT 0");
         AddColumn(connection, transaction, "backup_sessions", "error_message", "TEXT");
         AddColumn(connection, transaction, "backup_sessions", "replaced_files", "INTEGER NOT NULL DEFAULT 0");
         AddColumn(connection, transaction, "backup_sessions", "identical_files", "INTEGER NOT NULL DEFAULT 0");
+        AddColumn(connection, transaction, "backup_sessions", "unreachable_files", "INTEGER NOT NULL DEFAULT 0");
         Execute(connection, transaction, CreateIndexesSql);
 
         // Version 3 already converted the old settings. Doing it again would bring back devices reset since then.
@@ -203,11 +206,8 @@ public static class ManifestDatabase
             return;
         }
 
-        string copyPath = $"{source}.before-v{SchemaVersion}-from-v{version}.bak";
-        if (File.Exists(copyPath))
-        {
-            return;
-        }
+        // A copy from an upgrade that failed can be old by now. Keep it, because it may still be needed, and write a new one.
+        string copyPath = BackupStore.NumberedNames($"{source}.before-v{SchemaVersion}-from-v{version}.bak").First(path => !File.Exists(path));
 
         // Write to a temporary name first, so an interrupted copy is never mistaken for a complete one.
         string temporaryPath = $"{copyPath}.{Guid.NewGuid():N}.tmp";

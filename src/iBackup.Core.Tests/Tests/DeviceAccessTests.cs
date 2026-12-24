@@ -175,13 +175,14 @@ public sealed class DeviceAccessTests : IDisposable
     [Fact]
     public void EditFiles_BelongToTheStillOfTheSameName()
     {
-        string[] paths = [@"\d\IMG_0001.MOV", @"\d\IMG_0001.HEIC", @"\d\IMG_0001.AAE", @"\d\IMG_O0001.AAE", @"\d\IMG_0002.mov", @"\d\img_0002.aae", @"\d\IMG_0003.AAE"];
+        string[] paths = [@"\d\IMG_0001.MOV", @"\d\IMG_0001.HEIC", @"\d\IMG_0001.AAE", @"\d\IMG_O0001.AAE", @"\d\IMG_0002.mov", @"\d\img_0002.aae", @"\d\IMG_0003.AAE", @"\d\CFQV5322.HEIC", @"\d\CFQVO5322.AAE"];
 
         var groups = EditFiles.GroupByPhoto(paths);
 
         groups[@"\d\IMG_0001.HEIC"].Should().Equal(@"\d\IMG_0001.AAE", @"\d\IMG_O0001.AAE");
+        groups[@"\d\CFQV5322.HEIC"].Should().Equal(@"\d\CFQVO5322.AAE");
         groups[@"\d\IMG_0002.mov"].Should().Equal(@"\d\img_0002.aae");
-        groups.Should().HaveCount(2, "an edit file without a photo is left out");
+        groups.Should().HaveCount(3, "an edit file without a photo is left out");
     }
 
     [Fact]
@@ -194,7 +195,7 @@ public sealed class DeviceAccessTests : IDisposable
     private bool IsComplete(byte[] content)
     {
         File.WriteAllBytes(_file, content);
-        return MediaFileCheck.IsComplete(_file);
+        return MediaFileCheck.Check(_file) == FileCheck.Complete;
     }
 }
 

@@ -107,6 +107,7 @@ public sealed class BackupEngine : IBackupEngine
         {
             var items = new List<PreviewItem>();
             var seen = new HashSet<object>();
+            var savedCheck = new SavedCheck(_manifestRepository);
             await foreach (var file in _mediaScanner.ScanMediaFilesAsync(device, token))
             {
                 if (!seen.Add(file.Identity))
@@ -114,7 +115,7 @@ public sealed class BackupEngine : IBackupEngine
                     continue;
                 }
 
-                bool saved = await _manifestRepository.IsFileBackedUpAsync(device.Udid, file);
+                bool saved = await savedCheck.CheckAsync(device.Udid, file) != SavedState.NotSaved;
                 items.Add(new PreviewItem(file, saved));
                 if (items.Count % 25 == 0)
                 {
@@ -166,8 +167,8 @@ public sealed class BackupEngine : IBackupEngine
             session.CompletedAt = DateTime.UtcNow;
             await _manifestRepository.CompleteSessionAsync(session);
             _logger.LogInformation(
-                "Backup session {SessionId} ended as {Status}: {New} new ({Replaced} replaced), {Skipped} skipped ({Identical} identical), {Failed} failed.",
-                session.Id, session.Status, session.NewFiles, session.ReplacedFiles, session.SkippedFiles, session.IdenticalFiles, session.FailedFiles);
+                "Backup session {SessionId} ended as {Status}: {New} new ({Replaced} replaced), {Skipped} skipped ({Identical} identical, {Unreachable} out of reach), {Failed} failed.",
+                session.Id, session.Status, session.NewFiles, session.ReplacedFiles, session.SkippedFiles, session.IdenticalFiles, session.UnreachableFiles, session.FailedFiles);
         }
         catch (Exception ex)
         {
@@ -323,16 +324,21 @@ public sealed class BackupEngine : IBackupEngine
             .ToList();
         session.TotalFiles = items.Count;
         var pending = new List<CopyItem>();
+        var savedCheck = new SavedCheck(_manifestRepository);
         foreach (var item in items)
         {
             token.ThrowIfCancellationRequested();
-            if (await _manifestRepository.IsFileBackedUpAsync(device.Udid, item.File))
-            {
-                session.SkippedFiles++;
-            }
-            else
+            var state = await savedCheck.CheckAsync(device.Udid, item.File);
+            if (state == SavedState.NotSaved)
             {
                 pending.Add(item);
+                continue;
+            }
+
+            session.SkippedFiles++;
+            if (state == SavedState.Unreachable)
+            {
+                session.UnreachableFiles++;
             }
         }
 
@@ -343,21 +349,20 @@ public sealed class BackupEngine : IBackupEngine
         ReportCopy(run, string.Empty, force: true);
         try
         {
-            var saved = new HashSet<object>();
             foreach (var item in pending)
             {
                 WaitWhilePaused(token);
                 token.ThrowIfCancellationRequested();
 
                 // The device can list one photo in two folders. The second listing matters only when the first failed.
-                if (saved.Contains(item.File.Identity))
+                if (run.Saved.Contains(item.File.Identity))
                 {
                     session.SkippedFiles++;
                     session.IdenticalFiles++;
                 }
-                else if (await TryCopyAsync(run, item, token))
+                else
                 {
-                    saved.Add(item.File.Identity);
+                    await TryCopyAsync(run, item, token);
                 }
             }
 
@@ -409,6 +414,11 @@ public sealed class BackupEngine : IBackupEngine
                 WaitWhilePaused(token);
                 token.ThrowIfCancellationRequested();
                 var item = remaining.Dequeue();
+                if (run.Saved.Contains(item.File.Identity))
+                {
+                    continue;
+                }
+
                 if (await TryCopyAsync(run, item, token))
                 {
                     sameInARow = 0;
@@ -449,12 +459,21 @@ public sealed class BackupEngine : IBackupEngine
         var failure = await CopyFileAsync(run, item, progress, token);
         if (failure == null)
         {
-            if (run.Failed.Remove(item))
+            run.FinishedBytes += item.File.FileSize;
+            run.Saved.Add(item.File.Identity);
+
+            // The same photo in another folder may have failed before. It is saved now too.
+            foreach (var solved in run.Failed.Where(failed => failed.File.Identity.Equals(item.File.Identity)).ToList())
             {
+                run.Failed.Remove(solved);
                 run.Session.FailedFiles--;
+                if (solved != item)
+                {
+                    run.Session.SkippedFiles++;
+                    run.Session.IdenticalFiles++;
+                }
             }
 
-            run.FinishedBytes += item.File.FileSize;
             return true;
         }
 
@@ -495,18 +514,12 @@ public sealed class BackupEngine : IBackupEngine
                 return new CopyFailure(result.ErrorMessage ?? DeviceErrors.NotSent);
             }
 
-            if (result.BytesTransferred == 0 && file.FileSize > 0)
+            var check = result.BytesTransferred == file.FileSize || result.BytesTransferred == 0
+                ? FileCheck.Unknown
+                : MediaFileCheck.Check(received, file.FileName);
+            if (FindProblem(item, result.BytesTransferred, check) is { } problem)
             {
-                return new CopyFailure(DeviceErrors.EmptyFile);
-            }
-
-            if (result.BytesTransferred < file.FileSize && !IsConverted(item, received, result.BytesTransferred))
-            {
-                return new CopyFailure(DeviceErrors.DescribeShortCopy(result.BytesTransferred, file.FileSize))
-                {
-                    Kind = ShortCopy,
-                    Received = result.BytesTransferred
-                };
+                return problem;
             }
 
             if (rules.KeepOriginalDates && file.HasKnownDate)
@@ -526,7 +539,8 @@ public sealed class BackupEngine : IBackupEngine
                 MediaType = file.MediaType,
                 BackupDate = DateTime.UtcNow,
                 Status = BackupStatus.Complete,
-                SessionId = session.Id
+                SessionId = session.Id,
+                IsChecked = check == FileCheck.Complete
             };
             var outcome = await _store.SaveAsync(received, destination, record, rules.VerifyIntegrity, token);
             session.Count(outcome, record.FileSize);
@@ -547,20 +561,37 @@ public sealed class BackupEngine : IBackupEngine
     }
 
     /// <summary>
-    /// Decides whether a file that is smaller than listed is complete after all, because iOS converted it. That takes two
-    /// transfers with the same length, and a file whose own structure is intact.
+    /// Compares what arrived with the listed size, and returns why the file cannot be kept. Another size is normal when iOS
+    /// converts a file, but then its own structure must be intact.
     /// </summary>
-    private bool IsConverted(CopyItem item, string received, long bytes)
+    private CopyFailure? FindProblem(CopyItem item, long bytes, FileCheck check)
     {
-        if (item.Failure?.Received != bytes || !MediaFileCheck.IsComplete(received))
+        long listed = item.File.FileSize;
+        if (bytes == 0)
         {
-            return false;
+            return new CopyFailure(DeviceErrors.EmptyFile);
+        }
+
+        if (bytes == listed)
+        {
+            return null;
+        }
+
+        // A smaller file must also arrive twice with the same length.
+        if (bytes < listed && (check != FileCheck.Complete || item.Failure?.Received != bytes))
+        {
+            return new CopyFailure(DeviceErrors.DescribeShortCopy(bytes, listed)) { Kind = ShortCopy, Received = bytes };
+        }
+
+        // Without a listed size, a file that cannot be judged must arrive twice with the same length too.
+        if (check == FileCheck.Incomplete || (listed <= 0 && check == FileCheck.Unknown && item.Failure?.Received != bytes))
+        {
+            return new CopyFailure(DeviceErrors.Damaged) { Received = bytes };
         }
 
         _logger.LogInformation(
-            "Kept {File}: {Bytes} bytes arrived twice instead of the listed {Listed}, and the file is complete.",
-            item.File.FileName, bytes, item.File.FileSize);
-        return true;
+            "Kept {File}: {Bytes} bytes arrived instead of the listed {Listed}. Structure: {Check}.", item.File.FileName, bytes, listed, check);
+        return null;
     }
 
     /// <summary>
@@ -571,23 +602,47 @@ public sealed class BackupEngine : IBackupEngine
         var file = item.File;
         if (file.MediaType == MediaType.EditFile)
         {
+            // Another photo can have had the same path before, so the capture date must match. When only an edit file
+            // is tried again from the history, its photo is not known and its own date has to do.
             string stem = file.SourcePath[..^file.FileName.Length] + EditFiles.GetPhotoStem(file.FileName);
-            var records = await _manifestRepository.FindByStemAsync(device.Udid, stem);
-
-            // The clip of a Live Photo has the same name, but the edits belong to the still.
-            if ((records.Find(record => !MediaTypeHelper.IsVideoFile(record.FileName)) ?? records.FirstOrDefault()) is { } photo)
+            var taken = (item.Photo ?? file).CreationDate;
+            var records = (await _manifestRepository.FindByStemAsync(device.Udid, stem)).Where(record => record.CreationDate == taken).ToList();
+            if (item.Photo != null)
             {
-                string name = Path.GetFileNameWithoutExtension(photo.DestPath).Replace(
-                    Path.GetFileNameWithoutExtension(photo.FileName), Path.GetFileNameWithoutExtension(file.FileName), StringComparison.OrdinalIgnoreCase);
-                return Path.Combine(Path.GetDirectoryName(photo.DestPath)!, name + Path.GetExtension(file.FileName));
+                // This also finds a photo that was saved under another device id.
+                records.AddRange(await _manifestRepository.FindCopiesAsync(device.Udid, item.Photo));
             }
 
-            // The photo is not on record, for example because it failed. Use the name it would get.
-            file = item.Photo == null ? file : item.Photo with { FileName = file.FileName };
+            // The clip of a Live Photo has the same name, but the edits belong to the still.
+            var photo = records.Where(record => Directory.Exists(Path.GetDirectoryName(record.DestPath)))
+                .OrderBy(record => MediaTypeHelper.IsVideoFile(record.FileName)).FirstOrDefault();
+            if (photo != null)
+            {
+                return GetPathBeside(photo.DestPath, photo.FileName, file.FileName);
+            }
+
+            if (item.Photo != null)
+            {
+                // The photo failed, or its drive is not connected. Use the name it would get now, not that of another photo.
+                string free = BackupStore.NumberedNames(BuildPath(item.Photo)).First(path => !File.Exists(path));
+                return GetPathBeside(free, item.Photo.FileName, file.FileName);
+            }
         }
 
-        return PathPattern.Build(
-            settings.DestinationPath, settings.Rules.EffectiveFolderPattern, settings.Rules.FileNamePattern, device.Name, file);
+        return BuildPath(file);
+
+        string BuildPath(ScannedFile wanted) => PathPattern.Build(
+            settings.DestinationPath, settings.Rules.EffectiveFolderPattern, settings.Rules.FileNamePattern, device.Name, wanted);
+    }
+
+    /// <summary>
+    /// Gives an edit file the name that its photo has on the PC, which can contain a date or a number.
+    /// </summary>
+    private static string GetPathBeside(string photoPath, string photoName, string editName)
+    {
+        string name = Path.GetFileNameWithoutExtension(photoPath).Replace(
+            Path.GetFileNameWithoutExtension(photoName), Path.GetFileNameWithoutExtension(editName), StringComparison.OrdinalIgnoreCase);
+        return Path.Combine(Path.GetDirectoryName(photoPath)!, name + Path.GetExtension(editName));
     }
 
     private void ReportCopy(CopyRun run, string name, bool force, long written = 0)
@@ -760,6 +815,9 @@ public sealed class BackupEngine : IBackupEngine
         public bool IsFinished { get; set; }
 
         public List<CopyItem> Failed { get; } = [];
+
+        /// <summary>Gets the <see cref="ScannedFile.Identity"/> of each file that this run stored.</summary>
+        public HashSet<object> Saved { get; } = [];
 
         public SpeedMeter Speed { get; } = new();
     }

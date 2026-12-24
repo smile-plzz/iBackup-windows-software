@@ -1,6 +1,5 @@
 namespace iBackup.Core.Services;
 
-using System.Text.RegularExpressions;
 using iBackup.Core.Interfaces;
 using iBackup.Core.Models;
 using Microsoft.Extensions.Logging;
@@ -28,6 +27,9 @@ public enum NotSafeReason
     /// <summary>The PC file is smaller than the phone listed, so it may be cut off.</summary>
     CopySmaller,
 
+    /// <summary>The size does not show that the copy is whole: the phone listed none, or another one than the copy has.</summary>
+    SizeNotConfirmed,
+
     /// <summary>No fingerprint was recorded, so the content cannot be checked.</summary>
     NoFingerprint,
 
@@ -54,7 +56,7 @@ public sealed record SafeToDeleteItem(ScannedFile File, NotSafeReason? Reason, B
 /// <summary>
 /// Compares a phone with its copies on the PC. It only reads: iBackup never deletes anything from a phone.
 /// </summary>
-public sealed partial class SafeToDeleteChecker(IManifestRepository repository, ILogger<SafeToDeleteChecker> logger)
+public sealed class SafeToDeleteChecker(IManifestRepository repository, ILogger<SafeToDeleteChecker> logger)
 {
     /// <summary>
     /// Checks the PC copy of every file on the phone, by reading it and comparing its fingerprint.
@@ -117,10 +119,7 @@ public sealed partial class SafeToDeleteChecker(IManifestRepository repository, 
                     states[key] = reason = await CheckCopyAsync(copy, ct);
                 }
 
-                if (reason == null && new FileInfo(copy.DestPath).Length < file.FileSize)
-                {
-                    reason = NotSafeReason.CopySmaller;
-                }
+                reason ??= CheckSize(copy, file.FileSize);
             }
 
             if (reason == null)
@@ -154,6 +153,22 @@ public sealed partial class SafeToDeleteChecker(IManifestRepository repository, 
         }
     }
 
+    private static NotSafeReason? CheckSize(BackupFileRecord copy, long listed)
+    {
+        try
+        {
+            long size = new FileInfo(copy.DestPath).Length;
+            return listed <= 0 || size == 0 ? NotSafeReason.SizeNotConfirmed
+                : size < listed ? NotSafeReason.CopySmaller
+                : size > listed && MediaFileCheck.Check(copy.DestPath) != FileCheck.Complete ? NotSafeReason.SizeNotConfirmed
+                : null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return NotSafeReason.CopyUnreadable;
+        }
+    }
+
     /// <summary>
     /// One photo can be several files: the picture, its Live Photo clip, and an edited version. The Photos app deletes them
     /// together, so none of them is safe until all are. Edit files (AAE) are not listed, and were checked with their photo.
@@ -176,10 +191,7 @@ public sealed partial class SafeToDeleteChecker(IManifestRepository repository, 
     private static string GetPhotoKey(ScannedFile file)
     {
         int nameStart = file.SourcePath.LastIndexOfAny(['\\', '/']) + 1;
-        string stem = EditedRegex().Replace(Path.GetFileNameWithoutExtension(file.FileName), "$1$2");
+        string stem = EditFiles.GetOriginalStem(file.FileName);
         return (file.SourcePath[..nameStart] + stem).ToUpperInvariant();
     }
-
-    [GeneratedRegex(@"^(IMG_)[EO](\d+)$", RegexOptions.IgnoreCase)]
-    private static partial Regex EditedRegex();
 }

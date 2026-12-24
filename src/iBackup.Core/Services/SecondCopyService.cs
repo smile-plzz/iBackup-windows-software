@@ -302,8 +302,9 @@ public sealed class SecondCopyService(
         }
 
         Add(result.Failed, "could not be copied. " + result.FirstError, "could not be copied. First problem: " + result.FirstError);
-        Add(result.MissingInMain, "is missing from the backup folder. A second copy made before is kept.", "are missing from the backup folder. Second copies made before are kept.");
-        Add(result.ChangedInMain, "was changed on this PC. The second copy from before is kept.", "were changed on this PC. The second copies from before are kept.");
+        Add(result.MissingInMain, "is missing from the backup folder, or empty. A second copy made before is kept.", "are missing from the backup folder, or empty. Second copies made before are kept.");
+        Add(result.ChangedInMain, "was changed on this PC, and its second copy is the version from before.", "were changed on this PC, and their second copies are the versions from before.");
+        Add(result.ChangedCopied, "was changed on this PC before it had a second copy. The changed version was copied.", "were changed on this PC before they had a second copy. The changed versions were copied.");
         Add(result.Outside, "is outside the backup folder and has no second copy.", "are outside the backup folder and have no second copy.");
         return string.Join(' ', notes);
     }

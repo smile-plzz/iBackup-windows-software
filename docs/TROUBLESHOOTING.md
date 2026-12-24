@@ -32,9 +32,9 @@ iBackup checks the folder before it reads the phone.
 1. Check that the phone and PC are on the same network. Guest networks often block devices from reaching each other.
 2. Allow iBackup on private networks in Windows Firewall, and check that Windows treats your Wi-Fi as a private network.
 3. If a VPN is on, turn it off on both devices.
-4. If the port is taken, choose another one in **Settings**, **Wi-Fi**.
+4. If the port is taken, choose another one in **Settings**, **Wi-Fi transfer**.
 
-After several wrong PINs, a phone has to wait five minutes.
+After five wrong PINs, a phone has to wait five minutes. After 25 in total, no PIN is accepted until you turn Wi-Fi transfer off and on again. The QR code always works.
 
 ## A scheduled backup did not run
 

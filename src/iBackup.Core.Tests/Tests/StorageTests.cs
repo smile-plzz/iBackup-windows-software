@@ -133,7 +133,7 @@ public sealed class StorageTests : IDisposable
         phone.Rules.Should().BeNull("copied rules were never a choice made for this device");
 
         var file = new ScannedFile("/1", "IMG_0001.HEIC", 10, new DateTime(2026, 10, 1), null, MediaType.Photo);
-        (await Repository.IsFileBackedUpAsync("phone", file)).Should().BeTrue();
+        (await _database.IsSavedAsync("phone", file)).Should().BeTrue();
         Directory.GetFiles(_database.Folder, "*.bak").Should().ContainSingle();
     }
 
@@ -177,7 +177,7 @@ public sealed class StorageTests : IDisposable
         });
         (await Repository.GetBackupHistoryAsync()).Should().ContainSingle()
             .Which.Should().BeEquivalentTo(new { Id = 1, NewFiles = 2, ReplacedFiles = 0, IdenticalFiles = 0 });
-        Directory.GetFiles(_database.Folder, "*.bak").Should().ContainSingle().Which.Should().EndWith(".before-v5-from-v3.bak");
+        Directory.GetFiles(_database.Folder, "*.bak").Should().ContainSingle().Which.Should().EndWith(".before-v6-from-v3.bak");
 
         // Another photo at the same path gets its own record, with a new id.
         var reused = files[0];
@@ -209,7 +209,29 @@ public sealed class StorageTests : IDisposable
         var copy = new SecondCopyRecord(@"D:\a.jpg", DateTime.UtcNow, "a.jpg", 5, "abc", "photo", 5);
         await Repository.SaveSecondCopyAsync(@"E:\Copy", copy);
         (await Repository.GetSecondCopiesAsync(@"e:\copy")).Should().Equal(copy);
-        Directory.GetFiles(_database.Folder, "*.bak").Should().ContainSingle().Which.Should().EndWith(".before-v5-from-v4.bak");
+        Directory.GetFiles(_database.Folder, "*.bak").Should().ContainSingle().Which.Should().EndWith(".before-v6-from-v4.bak");
+    }
+
+    [Fact]
+    public async Task Upgrade_SavesAFreshCopy_WhenAnEarlierOneIsThere()
+    {
+        CreateLegacyDatabase();
+        await CreateStoreAsync();
+        string copy = Directory.GetFiles(_database.Folder, "*.bak").Single();
+        SqliteConnection.ClearAllPools();
+        Directory.GetFiles(_database.Folder, "manifest.db*").Where(path => path != copy).ToList().ForEach(File.Delete);
+        await File.WriteAllTextAsync(copy, "from an earlier try");
+        CreateLegacyDatabase();
+
+        await CreateStoreAsync();
+
+        (await File.ReadAllTextAsync(copy)).Should().Be("from an earlier try");
+        string fresh = Directory.GetFiles(_database.Folder, "*.bak").Should().HaveCount(2).And.Subject.Single(path => path != copy);
+        await using var connection = new SqliteConnection($"Data Source={fresh};Pooling=False");
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "SELECT COUNT(1) FROM backed_up_files;";
+        (await command.ExecuteScalarAsync()).Should().Be(1L);
     }
 
     [Fact]
@@ -229,7 +251,7 @@ public sealed class StorageTests : IDisposable
 
         File.Delete(file.DestPath);
         var report = await verifier.VerifyAsync();
-        await verifier.MarkMissingAsync(report);
+        await verifier.MarkMissingAsync(report.Missing);
 
         report.Missing.Should().ContainSingle();
         (await Repository.GetLibrarySummaryAsync(new LibraryQuery())).Files.Should().Be(0, "no record of the missing file may keep it from being copied again");
@@ -283,7 +305,7 @@ public sealed class StorageTests : IDisposable
         var verifier = new BackupVerifier(Repository, NullLogger<BackupVerifier>.Instance);
 
         var report = await verifier.VerifyAsync();
-        await verifier.MarkMissingAsync(report);
+        await verifier.MarkMissingAsync(report.Missing);
 
         report.Verified.Should().Be(1);
         report.SizeOnly.Should().Be(1);
@@ -292,6 +314,51 @@ public sealed class StorageTests : IDisposable
         report.UnavailableDrives.Should().Equal(unusedDrive);
         report.Total.Should().Be(5);
         (await Repository.GetLibrarySummaryAsync(new LibraryQuery())).Files.Should().Be(4);
+    }
+
+    [Fact]
+    public async Task Verify_RestoresFilesThatAreBack_ButOnlyWhenTheirContentIsProven()
+    {
+        await Repository.InitializeAsync();
+        var back = await AddRealFileAsync("back.jpg", "good");
+        var changed = await AddRealFileAsync("changed.jpg", "before");
+        var noHash = await AddRealFileAsync("nohash.jpg", "y");
+        noHash.Sha256Hash = null;
+        await Repository.RecordBackupAsync(noHash);
+        foreach (var file in new[] { back, changed, noHash })
+        {
+            await Repository.MarkMissingAsync(file.DestPath);
+        }
+
+        await File.WriteAllTextAsync(changed.DestPath, "after!");
+        var verifier = new BackupVerifier(Repository, NullLogger<BackupVerifier>.Instance);
+
+        var report = await verifier.VerifyAsync();
+
+        report.Should().BeEquivalentTo(new { Verified = 1, Restored = 1, Total = 1 });
+        (await Repository.GetRecordsAsync()).Should().ContainSingle().Which.FileName.Should().Be("back.jpg");
+    }
+
+    [Fact]
+    public async Task UpgradeFromAnEarlyVersion5_AddsTheMissingColumns()
+    {
+        await CreateStoreAsync();
+        var file = await AddFileAsync("IMG_0001.JPG", DateTime.Now, MediaType.Photo);
+        var session = await Repository.CreateSessionAsync("phone", "My iPhone");
+        await using (var connection = new SqliteConnection($"Data Source={_database.DatabasePath}"))
+        {
+            await connection.OpenAsync();
+            await using var command = connection.CreateCommand();
+            command.CommandText =
+                "ALTER TABLE backed_up_files DROP COLUMN is_checked; ALTER TABLE backup_sessions DROP COLUMN unreachable_files; PRAGMA user_version = 5;";
+            await command.ExecuteNonQueryAsync();
+        }
+
+        await CreateStoreAsync();
+
+        (await Repository.GetRecordsAsync()).Should().ContainSingle().Which.Id.Should().Be(file.Id);
+        (await Repository.GetBackupHistoryAsync()).Should().ContainSingle().Which.Id.Should().Be(session.Id);
+        Directory.GetFiles(_database.Folder, "*.bak").Should().ContainSingle().Which.Should().EndWith(".before-v6-from-v5.bak");
     }
 
     [Fact]

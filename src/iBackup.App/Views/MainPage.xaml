@@ -87,7 +87,7 @@
                                 </StackPanel>
                             </VariableSizedWrapGrid>
                             <StackPanel Orientation="Horizontal" Spacing="8">
-                                <Button x:Name="PauseButton" Content="{x:Bind ViewModel.PauseText, Mode=OneWay}" Command="{x:Bind ViewModel.PauseCommand}"
+                                <Button x:Name="PauseButton" LostFocus="Pause_LostFocus" Content="{x:Bind ViewModel.PauseText, Mode=OneWay}" Command="{x:Bind ViewModel.PauseCommand}"
                                         Style="{StaticResource SecondaryActionStyle}" MinWidth="110" />
                                 <Button Content="Cancel" Command="{x:Bind ViewModel.CancelCommand}" Style="{StaticResource SecondaryActionStyle}" MinWidth="110"
                                         IsEnabled="{x:Bind h:Show.Not(ViewModel.IsStopping), Mode=OneWay}" />
@@ -113,7 +113,7 @@
                                 <RowDefinition Height="Auto" />
                             </Grid.RowDefinitions>
                             <StackPanel Orientation="Horizontal" Spacing="8" Visibility="{x:Bind h:Show.If(ViewModel.IsConnected), Mode=OneWay}">
-                                <Button Command="{x:Bind ViewModel.StartCommand}" Click="Start_Click" Style="{StaticResource PrimaryActionStyle}" Content="Back up now"
+                                <Button x:Name="StartButton" Command="{x:Bind ViewModel.StartCommand}" Click="Start_Click" Style="{StaticResource PrimaryActionStyle}" Content="Back up now"
                                         ToolTipService.ToolTip="Back up now (Ctrl+B)" />
                                 <Button Content="Choose what to copy" Click="Preview_Click" Style="{StaticResource SecondaryActionStyle}" />
                             </StackPanel>

@@ -91,7 +91,9 @@ public sealed class FileTransferService : IFileTransferService
             {
                 createdPartial = true;
                 await lease.Device.DownloadFileAsync(sourcePath, destinationStream, ct);
-                await destinationStream.FlushAsync(ct);
+
+                // The record, and recycling an older version, must not come before the data is really on the drive.
+                destinationStream.Flush(flushToDisk: true);
                 totalBytesWritten = destinationStream.Length;
                 progress?.Report(totalBytesWritten);
             }

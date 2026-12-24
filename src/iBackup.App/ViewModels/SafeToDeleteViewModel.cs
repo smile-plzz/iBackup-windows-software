@@ -130,7 +130,9 @@ public sealed partial class SafeToDeleteViewModel(IBackupEngine engine, SafeToDe
         NotSafeReason.CopySmaller => "The copy is smaller than the file on the iPhone",
         NotSafeReason.NoFingerprint => "The copy has no recorded fingerprint, so it cannot be checked",
         NotSafeReason.NoDate => "The iPhone reports no capture date, so the copy cannot be matched with certainty",
-        _ => "Another file of the same photo is left out"
+        NotSafeReason.SizeNotConfirmed => "The size does not show that the copy is complete",
+        NotSafeReason.PartNotSafe => "Another file of the same photo is left out",
+        _ => "The copy could not be confirmed"
     };
 
     private void Summarize(string deviceName)

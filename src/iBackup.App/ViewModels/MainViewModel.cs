@@ -33,6 +33,7 @@ public sealed partial class MainViewModel : ObservableObject
 
     private DateTime? _attemptedSlot;
     private bool _isWaitingForUnlock;
+    private bool _hasFailedFiles;
 
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(IsConnected), nameof(IsIdleAndConnected), nameof(HeroTitle), nameof(HeroText), nameof(DestinationPath), nameof(DestinationNote), nameof(StorageText), nameof(StoragePercent), nameof(HasStorage), nameof(AutoBackup), nameof(AutoBackupText))]
@@ -222,7 +223,7 @@ public sealed partial class MainViewModel : ObservableObject
     public bool HasMessageSession => MessageSessionId != null;
 
     /// <summary>Gets what the session behind the message offers.</summary>
-    public string MessageLink => MessageSeverity == InfoBarSeverity.Warning ? "See why and try again" : "See details";
+    public string MessageLink => _hasFailedFiles ? "See why and try again" : "See details";
 
     /// <summary>
     /// Copies exactly these files.
@@ -266,13 +267,14 @@ public sealed partial class MainViewModel : ObservableObject
     /// <summary>
     /// Shows a message at the top of Home.
     /// </summary>
-    public void ShowMessage(string title, string text, InfoBarSeverity severity, int? sessionId = null)
+    public void ShowMessage(string title, string text, InfoBarSeverity severity, int? sessionId = null, bool hasFailedFiles = false)
     {
         IsMessageOpen = false;
         MessageTitle = title;
         MessageText = text;
         MessageSeverity = severity;
         MessageSessionId = sessionId;
+        _hasFailedFiles = hasFailedFiles;
         OnPropertyChanged(nameof(HasMessageSession));
         OnPropertyChanged(nameof(MessageLink));
         IsMessageOpen = true;
@@ -403,10 +405,15 @@ public sealed partial class MainViewModel : ObservableObject
 
     private void Announce(BackupSession session, string deviceName)
     {
+        // These were saved before, so they are not copied again, but nothing shows that they still exist.
+        string unreachable = session.UnreachableFiles == 0
+            ? string.Empty
+            : $" {Format.Count(session.UnreachableFiles, "file was backed up before, but its copy", "files were backed up before, but their copies")} cannot be " +
+              "reached now. If they are on another drive, connect it. Otherwise, use Library > Manage > Verify backup.";
         if (session.FailedFiles > 0)
         {
-            string text = $"{Format.Files(session.FailedFiles)} could not be copied. {Format.Files(session.NewFiles)} copied.";
-            ShowMessage("Some files were not copied", text, InfoBarSeverity.Warning, session.Id);
+            string text = $"{Format.Files(session.FailedFiles)} could not be copied. {Format.Files(session.NewFiles)} copied.{unreachable}";
+            ShowMessage("Some files were not copied", text, InfoBarSeverity.Warning, session.Id, hasFailedFiles: true);
             _notifier.Problem("Some files were not copied", text);
         }
         else if (session.TotalFiles == 0)
@@ -414,6 +421,12 @@ public sealed partial class MainViewModel : ObservableObject
             string text = $"{deviceName} has no photos or videos of the types chosen in Settings.";
             ShowMessage("Nothing to copy", text, InfoBarSeverity.Informational);
             _notifier.Completed("Nothing to copy", text);
+        }
+        else if (session.NewFiles == 0 && unreachable.Length > 0)
+        {
+            string text = $"Nothing new was copied.{unreachable}";
+            ShowMessage("Some copies cannot be reached", text, InfoBarSeverity.Warning, session.Id);
+            _notifier.Completed("Some copies cannot be reached", text);
         }
         else if (session.NewFiles == 0)
         {
@@ -423,13 +436,13 @@ public sealed partial class MainViewModel : ObservableObject
         }
         else
         {
-            string text = $"{Format.Files(session.NewFiles)} copied ({Format.Size(session.TotalBytes)}). {session.SkippedFiles:N0} already on your PC.";
+            string text = $"{Format.Files(session.NewFiles)} copied ({Format.Size(session.TotalBytes)}). {session.SkippedFiles - session.UnreachableFiles:N0} already on your PC.{unreachable}";
             if (session.ReplacedFiles > 0)
             {
                 text += $" {Format.Count(session.ReplacedFiles, "older version is", "older versions are")} in the Recycle Bin.";
             }
 
-            ShowMessage("Backup complete", text, InfoBarSeverity.Success, session.Id);
+            ShowMessage("Backup complete", text, unreachable.Length > 0 ? InfoBarSeverity.Warning : InfoBarSeverity.Success, session.Id);
             _notifier.Completed("Backup complete", text);
         }
     }
